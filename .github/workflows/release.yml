@@ -1,0 +1,167 @@
+name: Release
+
+# A tag like v0.3.0 builds the container image for amd64 and arm64, pushes it
+# to ghcr.io/<owner>/<repository> as :0.3.0, :0.3 and :latest, and attaches
+# the two static binaries to the GitHub release of that tag (made here if it
+# does not exist yet, with the notes taken from CHANGELOG.md).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing tag to build again, for example v0.3.0
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    name: GitHub release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: The tag must match the version in Cargo.toml
+        run: |
+          version="${TAG#v}"
+          grep -qx "version = \"$version\"" Cargo.toml || {
+            echo "tag $TAG does not match Cargo.toml" >&2
+            exit 1
+          }
+
+      - name: Create the release unless it is there
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${TAG#v}"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "release $TAG exists"
+            exit 0
+          fi
+          awk -v head="## $version" '$0 == head { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          {
+            echo
+            echo "## Container image"
+            echo
+            echo '```sh'
+            echo "docker pull ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z'):$version"
+            echo '```'
+          } >> notes.md
+          gh release create "$TAG" --verify-tag --title "Postern $version" --notes-file notes.md
+
+  image:
+    name: Image (${{ matrix.arch }})
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Names
+        run: |
+          version="${TAG#v}"
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z')"
+          {
+            echo "VERSION=$version"
+            echo "IMAGE=$image"
+            echo "REF=$image:$version-$ARCH"
+            echo "BINARY=postern-$version-linux-$ARCH"
+          } >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          docker buildx build --load --provenance=false \
+            --label "org.opencontainers.image.title=Postern" \
+            --label "org.opencontainers.image.description=Stateless webmail for IMAP + SMTP and JMAP servers" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            -t "$REF" .
+
+      - name: Smoke test
+        run: |
+          docker run -d --name postern --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            -p 127.0.0.1:8080:8080 "$REF"
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz; then break; fi
+            sleep 1
+          done
+          echo
+          curl -fsS http://127.0.0.1:8080/api/config | grep -F "\"version\":\"$VERSION\""
+          docker exec postern /postern version
+          docker cp postern:/postern "$BINARY"
+          docker rm -f postern
+
+      - name: Push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$REF"
+
+      - name: Attach the binary to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod 755 "$BINARY"
+          sha256sum "$BINARY" > "$BINARY.sha256"
+          gh release upload "$TAG" "$BINARY" "$BINARY.sha256" --clobber
+
+  manifest:
+    name: Multi-platform tags
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Point the version tags at both platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          version="${TAG#v}"
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z')"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tags="-t $image:$version"
+          # :latest and the short tag follow new tags only. Building an old
+          # tag again by hand, or a pre-release, moves neither.
+          if [ "$EVENT" = push ]; then
+            case "$version" in
+              *-*) ;;
+              *) tags="$tags -t $image:${version%.*} -t $image:latest" ;;
+            esac
+          fi
+          docker buildx imagetools create $tags "$image:$version-amd64" "$image:$version-arm64"
+          docker buildx imagetools inspect "$image:$version"

@@ -4,7 +4,7 @@ Trusted Types violations. Saves screenshots to the given directory.
 
 usage: browser.py BASE EMAIL PASSWORD SHOT_DIR
 """
-import sys, time
+import re, sys, time
 from playwright.sync_api import sync_playwright, expect
 
 BASE, EMAIL, PASSWORD, OUT = sys.argv[1:5]
@@ -120,15 +120,88 @@ with sync_playwright() as p:
     assert "umlauts: äöü" in page.locator(".plain").inner_text()
     assert page.locator(".chip-name").inner_text() == "note.txt"
 
-    # search
-    page.fill("#search", "Hafenprojekt")
-    page.keyboard.press("Enter")
+    # search as you type: both words must be there, in any order, and are marked
+    page.fill("#search", "search harbor")
     page.wait_for_selector(".list-note")
-    page.wait_for_timeout(500)
-    assert page.locator(".row").count() >= 1
+    expect(page.locator(".rows .row")).to_have_count(1)
+    assert "Issue 48" in page.locator(".rows .row").inner_text()
+    assert page.locator(".row mark").count() >= 2, "hits are not marked"
     shot(page, "07-search")
-    page.locator(".searchbox .iconbtn").click()
-    page.wait_for_timeout(500)
+    # an operator from the help panel, and a word that must not be there
+    page.locator(".searchbox button[aria-label='Search tips']").click()
+    page.wait_for_selector(".search-help")
+    page.locator(".searchbox button[aria-label='Search tips']").click()
+    page.fill("#search", "from:harbor -harbor")
+    page.wait_for_selector(".empty")
+    expect(page.locator(".rows .row")).to_have_count(0)
+    # every folder: the copy in Sent shows up next to the one in the inbox
+    page.fill("#search", f'"{subject}"')
+    expect(page.locator(".rows .row")).to_have_count(1)
+    page.locator(".list-note button", has_text="All folders").click()
+    expect(page.locator(".rows .row")).to_have_count(2)
+    folders = sorted(page.locator(".row-folder").all_inner_texts())
+    assert folders == ["Inbox", "Sent"], folders
+    page.locator(".rows .row", has=page.locator(".row-folder", has_text="Sent")).click()
+    page.wait_for_selector(".plain")
+    assert "umlauts: äöü" in page.locator(".plain").inner_text()
+    page.locator(".list-note button", has_text="This folder").click()
+    expect(page.locator(".rows .row")).to_have_count(1)
+    page.locator(".searchbox button[aria-label='Clear search']").click()
+    expect(page.locator(".list-note")).to_have_count(0)
+
+    # quick filters
+    page.locator(".filters button", has_text="Attachments").click()
+    page.wait_for_timeout(600)
+    n = page.locator(".rows .row").count()
+    assert n >= 2 and page.locator(".rows .row .row-marks svg").count() >= n, "attachment filter"
+    page.locator(".filters button", has_text="All").click()
+    page.wait_for_timeout(600)
+
+    # order: newest first unless asked otherwise, per folder, kept after a reload
+    def dates():
+        return page.locator(".rows .row time").evaluate_all("els => els.map(e => e.dateTime)")
+    d = dates()
+    assert len(d) >= 7 and d == sorted(d, reverse=True), f"not newest first: {d}"
+    assert page.locator(".rows .group").count() >= 2, "no date groups"
+    page.locator("button[aria-label='Sort and view']").click()
+    shot(page, "07b-view-menu")
+    page.locator(".menuitem", has_text="Oldest first").click()
+    page.wait_for_timeout(700)
+    d = dates()
+    assert d == sorted(d), f"not oldest first: {d}"
+    page.locator(".menuitem", has_text="Subject").click()
+    page.wait_for_timeout(700)
+    subjects = [x.casefold() for x in page.locator(".rows .row .row-subject").all_inner_texts()]
+    assert len(subjects) >= 7 and subjects != sorted(subjects, reverse=True), subjects
+    page.keyboard.press("Escape")
+    page.locator(".folder", has_text="Sent").locator(".folder-main").click()
+    page.wait_for_selector(".row")
+    d = dates()
+    assert d == sorted(d, reverse=True), f"another folder lost the default order: {d}"
+    page.reload()
+    page.wait_for_selector(".row")
+    page.locator(".folder", has_text="Inbox").locator(".folder-main").click()
+    page.wait_for_timeout(900)
+    page.locator("button[aria-label='Sort and view']").click()
+    assert page.locator(".menuitem[aria-checked='true']", has_text="Subject").count() == 1, "the folder's own order was not kept"
+    page.locator(".menuitem", has_text="Back to the default order").click()
+    page.wait_for_timeout(700)
+    page.keyboard.press("Escape")
+    d = dates()
+    assert d == sorted(d, reverse=True), f"reset did not bring newest first back: {d}"
+
+    # the refresh button turns once and stops
+    page.locator(".list-title .refresh").click()
+    assert page.locator(".list-title .refresh.turning").count() == 1, "refresh does not turn"
+    expect(page.locator(".list-title .refresh.turning")).to_have_count(0, timeout=5000)
+
+    # Enter opens the first message when none is open
+    page.keyboard.press("Escape")
+    page.evaluate("document.activeElement && document.activeElement.blur()")
+    expect(page.locator(".row.open")).to_have_count(0)
+    page.keyboard.press("Enter")
+    expect(page.locator(".rows .row").first).to_have_class(re.compile(r"\bopen\b"))
+    page.wait_for_selector(".reader article")
 
     # select two rows, mark unread, move to a folder
     page.locator(".row", has_text=subject).first.hover()
@@ -158,11 +231,33 @@ with sync_playwright() as p:
     page.fill(".dialog input", "Reisen 2027")
     page.click(".dialog button[type=submit]")
     page.locator(".folder", has_text="Reisen 2027").wait_for()
+    # renaming the folder that is open keeps it open, with a list that works
+    page.locator(".folder", has_text="Inbox").locator(".folder-main").click()
+    page.locator(".row", has_text="Pipeline").first.hover()
+    page.locator(".row", has_text="Pipeline").first.locator(".check input").check()
+    page.locator(".bulk .menu .iconbtn").click()
+    page.locator(".menuitem", has_text="Reisen 2027").click()
+    page.wait_for_selector(".toast")
+    page.locator(".folder", has_text="Reisen 2027").locator(".folder-main").click()
+    page.locator(".row", has_text="Pipeline").first.wait_for()
     page.locator(".folder", has_text="Reisen 2027").hover()
     page.locator(".folder", has_text="Reisen 2027").locator(".menu .iconbtn").click()
+    page.locator(".menuitem", has_text="Rename").click()
+    page.fill(".dialog input", "Reisen 2028")
+    page.click(".dialog button[type=submit]")
+    page.locator(".folder", has_text="Reisen 2028").wait_for()
+    expect(page.locator(".list-title h1")).to_have_text("Reisen 2028")
+    page.locator(".row", has_text="Pipeline").first.click()
+    page.wait_for_selector(".reader article")
+    assert page.locator(".toast.error").count() == 0, "the renamed folder's message did not open"
+    page.locator(".reader-bar .menu .iconbtn").first.click()
+    page.locator(".menuitem", has_text="Inbox").click()
+    expect(page.locator(".rows .row")).to_have_count(0)
+    page.locator(".folder", has_text="Reisen 2028").hover()
+    page.locator(".folder", has_text="Reisen 2028").locator(".menu .iconbtn").click()
     page.locator(".menuitem", has_text="Delete").click()
     page.click(".dialog .primary.danger")
-    expect(page.locator(".folder", has_text="Reisen 2027")).to_have_count(0)
+    expect(page.locator(".folder", has_text="Reisen 2028")).to_have_count(0)
 
     # settings: dark theme, German
     page.locator(".folder", has_text="Inbox").locator(".folder-main").click()

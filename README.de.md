@@ -7,23 +7,53 @@ English version: [README.md](README.md)
 
 ![Posteingang mit geöffnetem Newsletter; externe Bilder sind gesperrt, bis man sie anfordert](docs/screenshots/inbox-light.png)
 
-Version 0.2.0. Bitte den Abschnitt [Was getestet ist und was nicht](#was-getestet-ist-und-was-nicht) lesen, bevor du es produktiv einsetzt.
+Version 0.3.0. Bitte den Abschnitt [Was getestet ist und was nicht](#was-getestet-ist-und-was-nicht) lesen, bevor du es produktiv einsetzt.
 
 ## Was es kann
 
 - Anmelden mit E-Mail-Adresse und Passwort; die Domain entscheidet, welcher Mailserver zuständig ist
 - Ordner mit Ungelesen-Zählern, Ordner anlegen, umbenennen, löschen
-- Nachrichtenliste mit Vorschau, Suche, Mehrfachauswahl, Stern, gelesen/ungelesen, Nachladen beim Scrollen
+- Nachrichtenliste mit Vorschau, Mehrfachauswahl, Stern, gelesen/ungelesen, Nachladen beim Scrollen; nach Tagen gruppiert, Neueste zuerst
+- **Suche** schon beim Tippen: mehrere Wörter in beliebiger Reihenfolge, genaue Wortfolgen, `von:`, `betreff:`, `ist:ungelesen`, `hat:anhang`, Datum und Größe, in einem Ordner oder in allen, mit markierten Treffern ([Details](#suchen-und-sortieren))
+- **Sortierung:** nach Datum, Absender, Betreff oder Größe, auf- oder absteigend; eine Vorgabe für alle Ordner und eine eigene Reihenfolge für jeden Ordner, der sie braucht
+- Schnellfilter über der Liste: ungelesen, markiert, mit Anhang
 - Lesen: HTML-Mails in einem abgeschotteten Frame, externe Bilder erst auf Klick, Anhänge, Quelltext, Download als `.eml`
 - Schreiben: neue Nachricht, Antworten, Allen antworten, Weiterleiten (mit Anhängen), Cc/Bcc, Anhänge per Klick oder Drag-and-drop, Entwürfe
 - Verschieben, Archivieren, Spam, Papierkorb, endgültig löschen
 - **S/MIME:** signieren, verschlüsseln oder beides; Signaturen prüfen und eingehende Mails entschlüsseln; eigenen Schlüssel aus einer `.p12`/`.pfx`-Datei importieren; Zertifikate anderer werden aus geprüften Signaturen gesammelt oder von Hand importiert ([Details](#smime))
 - **Privatsphäre:** externe Bilder fragen, immer oder nie laden, mit Ausnahmeliste pro Absender; auf Wunsch Klartext statt HTML
 - **Benachrichtigungen:** Desktop-Benachrichtigung und Ton bei neuer Mail, Ungelesen-Zahl im Tab-Titel
-- Hell/Dunkel, acht Farbthemen, Spalten per Ziehen breiter oder schmaler, kompakte Liste, Deutsch/Englisch, Tastenkürzel, Handy-Layout
+- Hell/Dunkel, acht Farbthemen, auf Wunsch ein weicher Farbschimmer im Hintergrund, der sehr langsam wandert (Themenfarbe, Polarlicht, Abendrot, Lagune oder schlicht), kleine Animationen, die sich abschalten lassen, Spalten per Ziehen breiter oder schmaler, kompakte Liste, Deutsch/Englisch, Tastenkürzel, Handy-Layout
 - Admin-Konsole für Mailserver und erlaubte Domains, ohne Passwort (Einmal-Link von der Kommandozeile)
 
 Bewusst noch nicht enthalten: HTML-Editor (es wird Klartext geschrieben), Konversationsansicht, Sieve-Filter, Adressbuch, PGP, Push (die Liste aktualisiert sich alle 60 Sekunden), OAuth-Anmeldung.
+
+## Suchen und Sortieren
+
+| Suche mit markierten Treffern | Menü für Sortierung und Ansicht |
+| --- | --- |
+| ![Suche nach zwei Wörtern; beide sind in der einen Nachricht markiert, die sie enthält](docs/screenshots/search.png) | ![Das Menü, das die Reihenfolge eines Ordners festlegt](docs/screenshots/sort-menu.png) |
+
+Im Suchfeld tippen, die Liste folgt. Gesucht wird auf dem Mailserver, also im ganzen Ordner und nicht nur im geladenen Teil.
+
+| Eingabe | Ergebnis |
+| --- | --- |
+| `hafen rechnung` | Nachrichten, die beide Wörter enthalten, irgendwo und in beliebiger Reihenfolge |
+| `"hafen rechnung"` | genau diese Wortfolge |
+| `-newsletter` | Nachrichten ohne das Wort |
+| `von:anna`, `an:bob`, `cc:carol` | nach Absender oder Empfänger (Name oder Adresse) |
+| `betreff:angebot`, `text:frist` | nur im Betreff, nur im Text |
+| `ist:ungelesen`, `ist:gelesen`, `ist:markiert` | nach Zustand |
+| `hat:anhang` | Nachrichten mit Anhang |
+| `nach:2026-01-31`, `vor:2026-03-01`, `am:2026-02-14` | nach Datum |
+| `newer_than:7d`, `older_than:6m` | nach Alter (`d`, `w`, `m`, `y`) |
+| `larger:5M`, `smaller:200k` | nach Größe |
+
+Alles lässt sich verbinden: `von:anna hat:anhang -entwurf nach:2026-01-01`. Die englischen Wörter gehen genauso (`from:`, `to:`, `subject:`, `is:unread`, `has:attachment`, `before:`, `after:`). „Alle Ordner“ neben der Trefferzahl durchsucht alle Ordner auf einmal und zeigt, wo jeder Treffer liegt.
+
+Der Sortierknopf über der Liste legt die Reihenfolge des aktuellen Ordners fest: Datum, Absender, Betreff oder Größe, auf- oder absteigend. Die Vorgabe für alle Ordner (Neueste zuerst) steht unter Einstellungen → Darstellung; „Diese Reihenfolge für alle Ordner“ im selben Menü macht die aktuelle zur Vorgabe. Jeder Browser merkt sich seine eigene Wahl.
+
+Bei IMAP sortiert der Server, wenn er `SORT` (RFC 5256) beherrscht. Sonst sortiert Postern selbst: nach Eingang oder Größe bis 50.000 Nachrichten pro Ordner, nach Absender oder Betreff bis 15.000; darüber wird die Liste nach Eingang mit den Neuesten zuerst gezeigt, mit einem Hinweis.
 
 ## Sicherheitsmodell in Kürze
 
@@ -74,6 +104,15 @@ cp .env.example .env          # POSTERN_HOST und die Traefik-Namen eintragen
 docker compose up -d --build  # baut das Image (dauert beim ersten Mal einige Minuten)
 ```
 
+Später aktualisieren: entweder den ausgecheckten Stand bauen oder das veröffentlichte Image nehmen (`ghcr.io/sahelea1/postern-webmail`, für amd64 und arm64):
+
+```sh
+git pull && docker compose up -d --build      # aus dem Quelltext bauen
+docker compose pull && docker compose up -d   # oder: Image holen, ohne Build
+```
+
+`POSTERN_TAG` in `.env` legt das geholte Image auf eine Version fest (zum Beispiel `0.3.0`); Vorgabe ist `latest`.
+
 Der Build lädt die Node- und Rust-Images und kompiliert rund 290 Crates. Der Docker-Host sollte dafür einige Gigabyte frei haben. `docker builder prune` gibt den Platz danach zurück; das fertige Image ist etwa 10 MB groß.
 
 Dann den Mailserver eintragen:
@@ -115,8 +154,8 @@ Das Chart liegt in `deploy/helm/postern`. Es bringt Deployment, Service, Ingress
 
 ```sh
 # 1. Image bauen und in eine Registry schieben, die der Cluster erreicht
-docker build -t registry.example.com/postern:0.2.0 .
-docker push registry.example.com/postern:0.2.0
+docker build -t registry.example.com/postern:0.3.0 .
+docker push registry.example.com/postern:0.3.0
 
 # 2. Werte anpassen (Host, Mailserver) und installieren
 helm install webmail deploy/helm/postern -n mail --create-namespace \
@@ -197,6 +236,7 @@ src/
   state.rs          Sitzung, Anmelde-Limit, kurzlebiger Nachrichten-Cache (2 Minuten, nur im Speicher)
   api.rs            JSON-API, Schutz gegen Cross-Site-Anfragen, Sicherheits-Header
   message.rs        Mails parsen, HTML bereinigen, Nachrichten bauen
+  search.rs         die Suchsprache und ihre Übersetzung nach IMAP und JMAP
   smime/            S/MIME: CMS lesen und schreiben, Kettenprüfung, roots.pem (Mozilla)
   backend/imap.rs   IMAP + SMTP
   backend/jmap.rs   JMAP
@@ -208,7 +248,7 @@ deploy/helm/        Helm-Chart
 tests/              End-to-End- und Browser-Tests samt Testservern
 ```
 
-Rund 7.500 Zeilen Rust (inklusive Unit-Tests; 1.900 davon S/MIME) und 3.600 Zeilen TypeScript. In den eigenen Crates ist `unsafe` verboten. Die Oberfläche hat zwei Laufzeit-Abhängigkeiten (Preact, Signals), der Build acht npm-Pakete insgesamt.
+Rund 9.000 Zeilen Rust (inklusive Unit-Tests; 1.900 davon S/MIME) und 4.300 Zeilen TypeScript. In den eigenen Crates ist `unsafe` verboten. Die Oberfläche hat zwei Laufzeit-Abhängigkeiten (Preact, Signals), der Build acht npm-Pakete insgesamt.
 
 ## Selbst bauen und testen
 
@@ -224,6 +264,7 @@ Die End-to-End-Tests starten echte Testserver und steuern das Gateway über HTTP
 pip install -r tests/requirements.txt
 tests/e2e.sh imap    # pymap (IMAP) und ein SMTP-Server mit Anmeldung
 tests/e2e.sh jmap    # tests/jmap_mock.py
+tests/e2e.sh dovecot # ein Wegwerf-Dovecot 2.3 (braucht das Paket dovecot-imapd)
 tests/smime.sh       # S/MIME gegen OpenSSL, in beide Richtungen
 ```
 
@@ -235,9 +276,10 @@ Läuft bei jedem Push in der [CI](.github/workflows/ci.yml):
 
 | Bereich | Wie | Ergebnis |
 | --- | --- | --- |
-| Rust-Unit-Tests | `cargo test`: Cookie-Verschlüsselung, Konfiguration, HTML-Bereinigung, Nachrichtenbau, Eingabeprüfung, ASN.1 | 44 von 44 |
-| API über IMAP + SMTP | `tests/e2e.py` gegen einen echten IMAP-Server (pymap) und einen SMTP-Server mit Anmeldung | 107 von 107 |
-| API über JMAP | `tests/e2e.py` gegen `tests/jmap_mock.py` | 102 von 102 |
+| Rust-Unit-Tests | `cargo test`: Cookie-Verschlüsselung, Konfiguration, HTML-Bereinigung, Nachrichtenbau, Eingabeprüfung, ASN.1, Suchsprache, Sortierung | 61 von 61 |
+| API über IMAP + SMTP | `tests/e2e.py` gegen einen echten IMAP-Server (pymap, der nicht sortieren kann: Postern sortiert) und einen SMTP-Server mit Anmeldung | 177 von 177 |
+| API über IMAP mit Dovecot | dieselbe Suite gegen Dovecot 2.3, das selbst sortiert (`SORT`) und `LITERAL+` annimmt; Suchoperatoren, Wortfolgen, Umlaute, jede Sortierung, Blättern, Suche in allen Ordnern | 176 von 176 |
+| API über JMAP | `tests/e2e.py` gegen `tests/jmap_mock.py` | 172 von 172 |
 | S/MIME | `tests/smime.sh`: Nachrichten von `openssl cms` (multipart/signed, eingebettet, BER, LF und CRLF, AES, 3DES, OAEP, erst signiert dann verschlüsselt, ECDSA, manipuliert, unbekannter Unterzeichner, falscher Absender) liest Postern; Nachrichten von Postern prüft `openssl cms -verify` und `-decrypt`; Entwürfe, Weiterleiten, Fehlerfälle | 67 von 67 |
 | Container-Image | `docker build`, danach Start mit schreibgeschütztem Dateisystem und ohne Capabilities, Abfrage von `/healthz` | besteht |
 | Helm-Chart | `helm lint` und `helm template` in mehreren Konfigurationen | besteht |
@@ -247,17 +289,17 @@ Von Hand während der Entwicklung, nicht in der CI:
 | Bereich | Wie | Ergebnis |
 | --- | --- | --- |
 | TLS | IMAP und SMTP über TLS und STARTTLS: Zertifikats- und Hostnamen-Prüfung, eigene CA | bestanden, 3 Läufe in Folge (mit 0.1.0) |
-| Oberfläche | `tests/browser.py` in Chrome: anmelden, lesen, schreiben, senden, suchen, verschieben, Ordner, Einstellungen, Handy-Ansicht; jeder Konsolenfehler (auch CSP/Trusted Types) lässt den Test scheitern | bestanden |
+| Oberfläche | `tests/browser.py` in Chrome: anmelden, lesen, schreiben, senden, Suche beim Tippen mit markierten Treffern, Operatoren, Suche in allen Ordnern, Schnellfilter, Sortierung pro Ordner (bleibt nach Neuladen, Zurücksetzen), der Aktualisieren-Knopf, verschieben, Ordner, Einstellungen, Handy-Ansicht; jeder Konsolenfehler (auch CSP/Trusted Types) lässt den Test scheitern | bestanden |
 | Feindliche Mail | `tests/browser_hostile.py`: über 50 Tracking- und Skript-Tricks in einer Mail, in Chrome geöffnet | kein Skript, keine einzige Anfrage an fremde Hosts, nach Freigabe nur Bilder |
 | Admin-Konsole | `tests/browser_admin.py` und API-Checks | bestanden |
-| Neu in 0.2 | `tests/browser_features.py`: Spalten ziehen (Maus und Tasten, bleibt nach Neuladen), Farbthemen, Bild-Einstellungen, Benachrichtigung und Ton bei Tab im Hintergrund, Schlüssel und Zertifikat importieren, signiert und verschlüsselt senden und wieder lesen, Zertifikat vertrauen, Listenabfragen tragen nie den Schlüssel, Abmelden unter einer Sekunde mit erhaltenen lokalen Einstellungen | bestanden |
+| Funktionen aus 0.2 | `tests/browser_features.py`: Spalten ziehen (Maus und Tasten, bleibt nach Neuladen), Farbthemen, Bild-Einstellungen, Benachrichtigung und Ton bei Tab im Hintergrund, Schlüssel und Zertifikat importieren, signiert und verschlüsselt senden und wieder lesen, Zertifikat vertrauen, Listenabfragen tragen nie den Schlüssel, Abmelden unter einer Sekunde mit erhaltenen lokalen Einstellungen | bestanden |
 
 Nicht getestet, bitte selbst prüfen:
 
-- **Echte Mailserver.** Der IMAP-Weg lief gegen pymap, nicht gegen Stalwart, Dovecot oder Gmail. Der JMAP-Weg ist nur gegen einen selbst geschriebenen Testserver nach RFC 8620/8621 geprüft.
+- **Echte Mailserver.** Der IMAP-Weg lief gegen pymap und Dovecot 2.3, nicht gegen Stalwart, Cyrus, Exchange oder Gmail. Der JMAP-Weg ist nur gegen einen selbst geschriebenen Testserver nach RFC 8620/8621 geprüft; wie ein echter JMAP-Server die Suchfilter und Sortierungen versteht, ist offen.
 - **S/MIME mit echten Mailprogrammen.** Geprüft ist die Zusammenarbeit mit OpenSSL, mit dem Thunderbird und Outlook bei diesen Formaten übereinstimmen, aber nicht mit Outlook, Apple Mail oder Thunderbird selbst und nicht mit Zertifikaten einer öffentlichen CA.
 - **Echtes Traefik und ein echter Cluster.** Labels und Chart sind nach Dokumentation geschrieben; das Chart wird geprüft und gerendert, aber nicht installiert.
-- **Last und große Postfächer.** Die Liste lädt alle UIDs eines Ordners und zeigt 50 pro Seite. Bei sehr großen Ordnern ist das nicht gemessen.
+- **Last und große Postfächer.** Die Liste fragt den Server nach der Reihenfolge des ganzen Ordners und zeigt 50 pro Seite. Sehr große Ordner und die Suche über viele Ordner sind nicht gemessen.
 - **Eine unabhängige Sicherheitsprüfung.** Die gibt es nicht. Der Code ist mit KI-Unterstützung entstanden, und die Tests oben sind die des Projekts selbst.
 
 Empfehlung: erst neben dem bisherigen Webmail auf eigenem Hostnamen betreiben, mit einem Testkonto alle Wege durchspielen, dann umstellen.
@@ -265,7 +307,9 @@ Empfehlung: erst neben dem bisherigen Webmail auf eigenem Hostnamen betreiben, m
 ## Bekannte Grenzen
 
 - Abmelden macht das Cookie auf diesem Server sofort ungültig (Liste im Speicher). Nach einem Neustart ist die Liste leer; ein vorher gestohlenes Cookie gälte dann bis zu seinem Ablauf. Passwort ändern beendet alles.
-- Ohne IMAP-Erweiterung `SORT` ist die Liste nach Eingang (UID) sortiert, nicht nach Datum im Header.
+- „Nach Datum“ meint den Zeitpunkt, zu dem eine Nachricht beim Server ankam, nicht den `Date`-Header des Absenders. Bei verzögerten oder importierten Mails unterscheiden sich die beiden.
+- Die Suche in allen Ordnern geht bei IMAP Ordner für Ordner vor: höchstens 80 Ordner und je Ordner die neuesten 400 Treffer. JMAP-Server durchsuchen alle Ordner in einer Anfrage.
+- Die Suche findet, was der Mailserver findet. Ob `text:` in Anhänge schaut oder `straße` auch `strasse` trifft, entscheidet der Server.
 - Einstellungen, dein versiegelter S/MIME-Schlüssel und gespeicherte Zertifikate liegen im Browser (`localStorage`), nicht auf dem Server; jedes Gerät hat also seine eigenen.
 - Benachrichtigungen brauchen einen offenen Tab; Push gibt es noch nicht. Manche Handy-Browser zeigen von Webseiten gar keine Benachrichtigungen.
 - Mehrere Replikas: Anmelde-Limit und Abmelde-Liste gelten pro Prozess.

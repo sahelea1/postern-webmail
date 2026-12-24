@@ -1,6 +1,6 @@
 [package]
 name = "postern"
-version = "0.2.0"
+version = "0.3.0"
 description = "A small, stateless webmail gateway for IMAP and JMAP servers"
 publish = false
 edition = "2024"

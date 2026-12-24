@@ -8,7 +8,7 @@ proxy would, so that origin pinning in the gateway is exercised.
 
 usage: jmap_mock.py <port> <user> <password> <log-file>
 """
-import base64, email, email.policy, hashlib, json, sys, time, urllib.parse
+import base64, datetime, email, email.policy, hashlib, json, re, sys, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, USER, PASSWORD, LOG = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
@@ -204,26 +204,98 @@ def m_mailbox_set(a):
     return r
 
 
+def search_tokens(text):
+    """Splits search text as RFC 8621 section 4.4.1 says: text in matching quotes is a phrase (with backslash
+    escapes), white space separates everything else. All tokens must be present."""
+    out = []
+    for m in re.finditer(r"""(["'])((?:\\.|(?!\1).)*)\1|(\S+)""", text, re.S):
+        out.append(re.sub(r"\\(.)", r"\1", m[2], flags=re.S) if m[1] else m[3])
+    return [" ".join(t.lower().split()) for t in out]
+
+
+def has_text(msg, fields, text):
+    hay = []
+    for f in fields:
+        if f == "body":
+            body = msg.get_body(preferencelist=("plain", "html"))
+            hay.append(body.get_content() if body else "")
+        else:
+            hay += [str(h) for h in msg.get_all(f, [])]
+    hay = [" ".join(h.lower().split()) for h in hay]
+    return all(any(t in h for h in hay) for t in search_tokens(text))
+
+
+TEXT_FIELDS = {"text": ["from", "to", "cc", "bcc", "subject", "body"],
+               "from": ["from"], "to": ["to"], "cc": ["cc"], "subject": ["subject"], "body": ["body"]}
+
+
+def matcher(f):
+    """Turns a FilterOperator or FilterCondition into a function of (email, parsed message)."""
+    if not f:
+        return lambda e, msg: True
+    if "operator" in f:
+        subs = [matcher(c) for c in f["conditions"]]
+        if set(f) != {"operator", "conditions"} or f["operator"] not in ("AND", "OR", "NOT"):
+            raise MethodError("unsupportedFilter")
+        if f["operator"] == "AND":
+            return lambda e, msg: all(m(e, msg) for m in subs)
+        want = f["operator"] == "OR"
+        return lambda e, msg: any(m(e, msg) for m in subs) is want
+    tests = []
+    for key, v in f.items():
+        if key in TEXT_FIELDS:
+            tests.append(lambda e, msg, k=key, v=v: has_text(msg, TEXT_FIELDS[k], v))
+        elif key == "inMailbox":
+            tests.append(lambda e, msg, v=v: v in e["mailboxIds"])
+        elif key in ("hasKeyword", "notKeyword"):
+            tests.append(lambda e, msg, v=v, want=key == "hasKeyword": (v in e["keywords"]) is want)
+        elif key == "hasAttachment":
+            tests.append(lambda e, msg, v=v: any(True for _ in msg.iter_attachments()) is v)
+        elif key in ("before", "after"):
+            when = parse_utc(v)
+            tests.append(lambda e, msg, t=when, before=key == "before": (parse_utc(e["receivedAt"]) < t) is before)
+        elif key in ("minSize", "maxSize"):  # at least, and less than
+            tests.append(lambda e, msg, v=v, less=key == "maxSize": (len(e["raw"]) < v) is less)
+        else:
+            raise MethodError("unsupportedFilter", key)
+    return lambda e, msg: all(t(e, msg) for t in tests)
+
+
+def parse_utc(s):
+    if not s.endswith("Z"):
+        raise MethodError("invalidArguments", f"not a UTCDate: {s}")
+    return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def sort_key(prop, e, msg):
+    if prop == "receivedAt":
+        return parse_utc(e["receivedAt"])
+    if prop == "size":
+        return len(e["raw"])
+    if prop == "subject":  # the base subject: without reply and forward marks
+        return re.sub(r"^((re|fwd?)\s*:\s*)+", "", str(msg["subject"] or "").strip().lower())
+    if prop in ("from", "to"):
+        first = (addresses(msg, prop) or [{"name": None, "email": ""}])[0]
+        return (first["name"] or first["email"]).lower()
+    raise MethodError("unsupportedSort", prop)
+
+
 def m_email_query(a):
     need_account(a)
-    f = a.get("filter") or {}
-    if set(f) - {"inMailbox", "text"}:
-        raise MethodError("unsupportedFilter")
-    ids = []
-    for eid, e in emails.items():
-        if "inMailbox" in f and f["inMailbox"] not in e["mailboxIds"]:
-            continue
-        if "text" in f:
-            msg = email.message_from_bytes(e["raw"], policy=email.policy.default)
-            body = msg.get_body(preferencelist=("plain", "html"))
-            hay = " ".join([str(msg["subject"]), str(msg["from"]), str(msg["to"]), body.get_content() if body else ""])
-            if f["text"].lower() not in hay.lower():
-                continue
-        ids.append(eid)
+    match = matcher(a.get("filter"))
     sort = a.get("sort") or [{"property": "receivedAt", "isAscending": True}]
-    if sort[0]["property"] != "receivedAt":
-        raise MethodError("unsupportedSort")
-    ids.sort(key=lambda i: (emails[i]["receivedAt"], int(i[1:])), reverse=not sort[0].get("isAscending", True))
+    for c in sort:
+        if c["property"] not in ("receivedAt", "from", "to", "subject", "size"):
+            raise MethodError("unsupportedSort", c["property"])
+    found = []
+    for eid, e in emails.items():
+        msg = email.message_from_bytes(e["raw"], policy=email.policy.default)
+        if match(e, msg):
+            found.append((eid, e, msg))
+    found.sort(key=lambda x: int(x[0][1:]), reverse=not sort[-1].get("isAscending", True))
+    for c in reversed(sort):  # stable, so the first comparator decides last; reverse keeps ties in order too
+        found.sort(key=lambda x: sort_key(c["property"], x[1], x[2]), reverse=not c.get("isAscending", True))
+    ids = [x[0] for x in found]
     pos, limit = a.get("position", 0), a.get("limit", 100)
     r = {"accountId": ACCOUNT, "queryState": "q", "canCalculateChanges": False, "position": pos,
          "ids": ids[pos:pos + limit]}
@@ -277,7 +349,8 @@ def m_email_import(a):
         elif not obj.get("mailboxIds") or any(m not in mailboxes for m in obj["mailboxIds"]):
             r["notCreated"][cid] = {"type": "invalidProperties", "properties": ["mailboxIds"]}
         else:
-            eid = add_email(blobs[obj["blobId"]], obj["mailboxIds"], obj.get("keywords") or {})
+            # The gateway never sends receivedAt; e2e.py does, to store messages that look old.
+            eid = add_email(blobs[obj["blobId"]], obj["mailboxIds"], obj.get("keywords") or {}, obj.get("receivedAt"))
             r["created"][cid] = {"id": eid, "blobId": obj["blobId"], "threadId": "T" + eid,
                                  "size": len(blobs[obj["blobId"]])}
     return r

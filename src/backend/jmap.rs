@@ -4,11 +4,12 @@
 //! the server's session object are re-pinned to that origin, and redirects
 //! are followed by hand, so a mail server cannot steer requests elsewhere.
 
-use super::{Backend, Flag, MailboxInfo, Outgoing, Page, Summary, valid_folder_name};
+use super::{Backend, Flag, ListOpts, MailboxInfo, Outgoing, Page, Summary, valid_folder_name};
 use crate::{
     backend::Addr,
     config::ServerCfg,
     error::{Error, Result},
+    search::{Sort, SortBy},
 };
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -194,6 +195,24 @@ fn check_set(args: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// RFC 8621 comparators. Everything but the date falls back on "newest
+/// first" among equals, as the IMAP side does.
+fn sort_comparators(sort: Sort) -> Value {
+    let property = match sort.by {
+        SortBy::Date => "receivedAt",
+        SortBy::From => "from",
+        SortBy::To => "to",
+        SortBy::Subject => "subject",
+        SortBy::Size => "size",
+    };
+    let first = json!({ "property": property, "isAscending": !sort.descending });
+    if sort.by == SortBy::Date {
+        json!([first])
+    } else {
+        json!([first, { "property": "receivedAt", "isAscending": false }])
+    }
 }
 
 impl JmapBackend {
@@ -491,45 +510,62 @@ impl Backend for JmapBackend {
         Ok(list.into_iter().map(|x| x.1).collect())
     }
 
-    async fn list(
-        &self,
-        mailbox: &str,
-        offset: usize,
-        limit: usize,
-        query: Option<&str>,
-    ) -> Result<Page> {
-        check_id(mailbox)?;
-        let s = self.session().await?;
-        let mut filter = json!({ "inMailbox": mailbox });
-        if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
-            filter["text"] = json!(
-                q.chars()
-                    .filter(|c| !c.is_control())
-                    .take(200)
-                    .collect::<String>()
-            );
+    async fn list(&self, mailbox: &str, opts: &ListOpts) -> Result<Page> {
+        let everywhere = opts.everywhere && !opts.query.is_empty();
+        if !everywhere {
+            check_id(mailbox)?;
         }
-        let r = self
-            .call(
-                &s,
-                json!([
-                    ["Email/query", {
-                        "accountId": s.account_id, "filter": filter,
-                        "sort": [{ "property": "receivedAt", "isAscending": false }],
-                        "position": offset, "limit": limit, "calculateTotal": true
-                    }, "q"],
-                    ["Email/get", {
-                        "accountId": s.account_id,
-                        "#ids": { "resultOf": "q", "name": "Email/query", "path": "/ids" },
-                        "properties": ["id", "subject", "from", "to", "receivedAt", "size", "keywords", "preview", "hasAttachment", "header:Content-Type:asRaw"]
-                    }, "g"]
-                ]),
-            )
-            .await?;
+        let s = self.session().await?;
+        let filter = opts
+            .query
+            .to_jmap(if everywhere { None } else { Some(mailbox) });
+        let request = |sort: Sort| {
+            json!([
+                ["Email/query", {
+                    "accountId": s.account_id, "filter": filter,
+                    "sort": sort_comparators(sort),
+                    "position": opts.offset, "limit": opts.limit, "calculateTotal": true
+                }, "q"],
+                ["Email/get", {
+                    "accountId": s.account_id,
+                    "#ids": { "resultOf": "q", "name": "Email/query", "path": "/ids" },
+                    "properties": ["id", "mailboxIds", "subject", "from", "to", "receivedAt", "size", "keywords", "preview", "hasAttachment", "header:Content-Type:asRaw"]
+                }, "g"],
+                // Only read for a search through every folder, to say where a hit lives.
+                ["Mailbox/get", {
+                    "accountId": s.account_id,
+                    "ids": if everywhere { Value::Null } else { json!([]) },
+                    "properties": ["id", "role"]
+                }, "m"]
+            ])
+        };
+        let mut effective = opts.sort;
+        let r = match self.call(&s, request(effective)).await {
+            // A server need not sort by every property. Newest first always works.
+            Err(Error::Upstream(e)) if e.contains("unsupportedSort") && opts.sort.by != SortBy::Date => {
+                effective = Sort::NEWEST_FIRST;
+                self.call(&s, request(effective)).await?
+            }
+            other => other?,
+        };
         let (q, g) = (
             r.first().cloned().unwrap_or_default(),
             r.get(1).cloned().unwrap_or_default(),
         );
+        // A message can be in several folders at once. It is shown in one
+        // that is not the trash or junk if there is one, so that deleting it
+        // from the results moves it to the trash rather than destroying it.
+        let last_resort: std::collections::HashSet<String> = r
+            .get(2)
+            .and_then(|m| m.get("list"))
+            .and_then(Value::as_array)
+            .map(|l| {
+                l.iter()
+                    .filter(|b| matches!(b.get("role").and_then(Value::as_str), Some("trash" | "junk")))
+                    .filter_map(|b| b.get("id")?.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
         let ids: Vec<String> = q
             .get("ids")
             .and_then(Value::as_array)
@@ -581,6 +617,17 @@ impl Backend for JmapBackend {
                                     .and_then(|ct| {
                                         crate::smime::kind_of(format!("Content-Type:{ct}\r\n\r\n").as_bytes())
                                     }),
+                                mailbox: if everywhere {
+                                    e.get("mailboxIds").and_then(Value::as_object).and_then(|m| {
+                                        let mut ids = m.keys().filter(|k| valid_id(k));
+                                        ids.clone()
+                                            .find(|k| !last_resort.contains(*k))
+                                            .or_else(|| ids.next())
+                                            .cloned()
+                                    })
+                                } else {
+                                    None
+                                },
                             },
                         ))
                     })
@@ -597,11 +644,13 @@ impl Backend for JmapBackend {
             .get("total")
             .and_then(Value::as_u64)
             .map(|t| t as usize)
-            .unwrap_or(offset + items.len());
+            .unwrap_or(opts.offset + items.len());
         Ok(Page {
             total,
-            offset,
+            offset: opts.offset,
             items,
+            sort: effective.by.as_str(),
+            descending: effective.descending,
         })
     }
 
@@ -845,6 +894,21 @@ mod tests {
         assert!(pin(o, "//evil.example/x").is_err());
         assert!(pin(o, "ftp://x/y").is_err());
         assert!(pin(o, "/a b").is_err());
+    }
+
+    #[test]
+    fn comparators() {
+        assert_eq!(
+            sort_comparators(Sort::NEWEST_FIRST),
+            json!([{ "property": "receivedAt", "isAscending": false }])
+        );
+        assert_eq!(
+            sort_comparators(Sort { by: SortBy::Subject, descending: false }),
+            json!([
+                { "property": "subject", "isAscending": true },
+                { "property": "receivedAt", "isAscending": false }
+            ])
+        );
     }
 
     #[test]

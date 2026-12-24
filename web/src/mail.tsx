@@ -1,9 +1,10 @@
 // The three panes: folder rail, message list, reader.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { t } from "./i18n";
+import { language, t } from "./i18n";
+import type { Key } from "./i18n";
 import * as S from "./state";
-import { Avatar, Icon, IconButton, Menu, MenuItem, Resizer, Spinner } from "./ui";
+import { Avatar, Icon, IconButton, Menu, MenuDivider, MenuItem, MenuLabel, Resizer, Spinner } from "./ui";
 
 const ROLE_ICON: Record<string, string> = { inbox: "inbox", drafts: "drafts", sent: "sent", archive: "archive", junk: "junk", trash: "trash" };
 
@@ -87,7 +88,7 @@ export function Rail() {
 
 function MoveMenu({ ids, icon = "move" }: { ids: () => string[]; icon?: string }) {
   const targets = [...S.specialBoxes.value, ...S.otherBoxes.value.map((x) => x.box)].filter(
-    (b) => b.selectable && b.id !== S.current.value && b.role !== "drafts" && b.role !== "sent",
+    (b) => b.selectable && (b.id !== S.current.value || S.searchScope.value === "all") && b.role !== "drafts" && b.role !== "sent",
   );
   return (
     <Menu icon={icon} label={t("moveTo")}>
@@ -108,20 +109,33 @@ function MoveMenu({ ids, icon = "move" }: { ids: () => string[]; icon?: string }
   );
 }
 
-function Row({ m }: { m: S.Summary }) {
-  const sentLike = ["sent", "drafts"].includes(S.currentBox.value?.role || "");
+/** Text with the words of the search marked. */
+function Marked({ text, re }: { text: string; re: RegExp | null }) {
+  if (!re || !text) return <>{text}</>;
+  return (
+    <>
+      {text.split(re).map((part, i) => (i % 2 ? <mark>{part}</mark> : part))}
+    </>
+  );
+}
+
+function Row({ m, re, showFolder, showSize }: { m: S.Summary; re: RegExp | null; showFolder: boolean; showSize: boolean }) {
+  const box = S.boxById(m.mailbox);
+  const sentLike = ["sent", "drafts"].includes(box?.role || "");
   const people = sentLike ? S.who(m.to, "—") : S.who(m.from, "—");
-  const isOpen = S.openId.value === m.id;
-  const isSel = S.selected.value.has(m.id);
+  const isOpen = S.openId.value === m.key;
+  const isSel = S.selected.value.has(m.key);
   return (
     <li class={`row ${m.seen ? "" : "unread"} ${isOpen ? "open" : ""} ${isSel ? "sel" : ""}`}>
       <label class="check" title={t("nSelected", S.selected.value.size + (isSel ? 0 : 1))}>
-        <input type="checkbox" checked={isSel} onChange={() => S.toggleSelect(m.id)} />
+        <input type="checkbox" checked={isSel} onChange={() => S.toggleSelect(m.key)} />
         <span class="dot" />
       </label>
-      <button type="button" class="row-main" onClick={() => void S.openMessage(m.id)}>
+      <button type="button" class="row-main" onClick={() => void S.openMessage(m.key)}>
         <span class="row-top">
-          <span class="row-from">{people}</span>
+          <span class="row-from">
+            <Marked text={people} re={re} />
+          </span>
           <span class="row-marks">
             {m.security === "encrypted" && (
               <span title={t("encryptedMark")}>
@@ -136,11 +150,15 @@ function Row({ m }: { m: S.Summary }) {
             {m.answered && <Icon name="reply" size={13} />}
             {m.attachment && <Icon name="clip" size={13} />}
           </span>
-          <time class="row-date">{S.fmtDateShort(m.date)}</time>
+          {showSize && <span class="row-size">{S.fmtSize(m.size)}</span>}
+          <time class="row-date" dateTime={m.date || undefined}>{S.fmtDateShort(m.date)}</time>
         </span>
-        <span class="row-subject">{m.subject || t("noSubject")}</span>
+        <span class="row-subject">
+          {showFolder && box && <span class="row-folder">{S.displayName(box)}</span>}
+          <Marked text={m.subject || t("noSubject")} re={re} />
+        </span>
         <span class={`row-preview ${m.security === "encrypted" && !m.preview ? "muted-preview" : ""}`}>
-          {m.security === "encrypted" && !m.preview ? t("encryptedPreview") : m.preview}
+          {m.security === "encrypted" && !m.preview ? t("encryptedPreview") : <Marked text={m.preview} re={re} />}
         </span>
       </button>
       <button
@@ -149,7 +167,7 @@ function Row({ m }: { m: S.Summary }) {
         title={m.flagged ? t("unstar") : t("star")}
         aria-label={m.flagged ? t("unstar") : t("star")}
         aria-pressed={m.flagged}
-        onClick={() => void S.setFlag([m.id], "flagged", !m.flagged)}
+        onClick={() => void S.setFlag([m.key], "flagged", !m.flagged)}
       >
         <Icon name="star" size={15} fill={m.flagged} />
       </button>
@@ -157,13 +175,170 @@ function Row({ m }: { m: S.Summary }) {
   );
 }
 
+/** The refresh button turns while the request runs, and always finishes its turn. */
+function RefreshButton() {
+  const [turning, setTurning] = useState(false);
+  const busy = S.refreshing.value;
+  useEffect(() => {
+    if (busy) setTurning(true);
+  }, [busy]);
+  return (
+    <button
+      type="button"
+      class={`iconbtn refresh ${turning ? "turning" : ""}`}
+      title={t("refresh")}
+      aria-label={t("refresh")}
+      aria-busy={busy}
+      onClick={() => {
+        setTurning(true);
+        void S.refresh();
+      }}
+      onAnimationIteration={() => {
+        if (!S.refreshing.value) setTurning(false);
+      }}
+    >
+      <Icon name="refresh" />
+    </button>
+  );
+}
+
+/** How the open folder is ordered and shown. The order belongs to the folder;
+ *  "use for all folders" makes it the default. */
+function ViewMenu() {
+  const sort = S.listSort.value;
+  const p = S.prefs.value;
+  const role = S.currentBox.value?.role;
+  const sentLike = role === "sent" || role === "drafts";
+  const pickBy = (by: S.SortBy) => {
+    // Each key starts the way it is mostly wanted: newest, largest, A.
+    if (by !== sort.by) S.setFolderSort({ by, desc: by === "date" || by === "size" });
+  };
+  const keys: [S.SortBy, string][] = [
+    ["date", t("sortDate")],
+    ["from", sentLike ? t("sortTo") : t("sortFrom")],
+    ["subject", t("sortSubject")],
+    ["size", t("sortSize")],
+  ];
+  const orders: [boolean, string][] =
+    sort.by === "date"
+      ? [
+          [true, t("newestFirst")],
+          [false, t("oldestFirst")],
+        ]
+      : sort.by === "size"
+        ? [
+            [true, t("largestFirst")],
+            [false, t("smallestFirst")],
+          ]
+        : [
+            [false, t("aToZ")],
+            [true, t("zToA")],
+          ];
+  return (
+    <Menu icon="sort" label={t("viewOptions")} wide marked={S.folderHasOwnSort.value}>
+      {(close) => (
+        <>
+          <MenuLabel>{t("sortBy")}</MenuLabel>
+          {keys.map(([by, label]) => (
+            <MenuItem key={by} label={label} checked={sort.by === by} onClick={() => pickBy(by)} />
+          ))}
+          <MenuDivider />
+          <MenuLabel>{t("order")}</MenuLabel>
+          {orders.map(([desc, label]) => (
+            <MenuItem key={label} label={label} checked={sort.desc === desc} onClick={() => sort.desc !== desc && S.setFolderSort({ ...sort, desc })} />
+          ))}
+          <MenuDivider />
+          <MenuLabel>{t("view")}</MenuLabel>
+          <MenuItem label={t("groupByDate")} checked={p.groupByDate} onClick={() => S.setPrefs({ ...p, groupByDate: !p.groupByDate })} />
+          <MenuItem label={t("showPreview")} checked={p.showPreview} onClick={() => S.setPrefs({ ...p, showPreview: !p.showPreview })} />
+          <MenuItem
+            label={t("compactRows")}
+            checked={p.density === "compact"}
+            onClick={() => S.setPrefs({ ...p, density: p.density === "compact" ? "comfortable" : "compact" })}
+          />
+          <MenuDivider />
+          <MenuItem
+            icon="checkAll"
+            label={t("sortAllFolders")}
+            onClick={() => {
+              close();
+              S.setDefaultSort(sort);
+              S.toast(t("sortAllDone"));
+            }}
+          />
+          {S.folderHasOwnSort.value && (
+            <MenuItem
+              icon="refresh"
+              label={t("sortReset")}
+              onClick={() => {
+                close();
+                S.resetFolderSort();
+              }}
+            />
+          )}
+        </>
+      )}
+    </Menu>
+  );
+}
+
+const TIPS: { insert: string; show: string; tip: Key; run?: boolean }[] = [
+  { insert: "from:", show: "from:anna", tip: "tipFrom" },
+  { insert: "to:", show: "to:bob", tip: "tipTo" },
+  { insert: "subject:", show: "subject:invoice", tip: "tipSubject" },
+  { insert: '"', show: '"exact phrase"', tip: "tipPhrase" },
+  { insert: "-", show: "-word", tip: "tipNot" },
+  { insert: "is:unread", show: "is:unread", tip: "tipUnread", run: true },
+  { insert: "is:starred", show: "is:starred", tip: "tipStarred", run: true },
+  { insert: "has:attachment", show: "has:attachment", tip: "tipAttachment", run: true },
+  { insert: "after:", show: "after:2026-01-31", tip: "tipAfter" },
+  { insert: "before:", show: "before:2026-03-01", tip: "tipBefore" },
+  { insert: "newer_than:7d", show: "newer_than:7d", tip: "tipNewer", run: true },
+  { insert: "larger:5M", show: "larger:5M", tip: "tipLarger", run: true },
+];
+
+const FILTERS: [S.ListFilter, Key][] = [
+  ["all", "filterAll"],
+  ["unread", "filterUnread"],
+  ["starred", "filterStarred"],
+  ["attachment", "filterAttachment"],
+];
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A search waits until typing pauses, and not for half an operator. */
+const SEARCH_DELAY = 380;
+const worthSearching = (text: string) => {
+  const q = text.trim();
+  return q === "" || (q.length >= 2 && !/(^|\s)-?[\p{L}_]+:$/u.test(q) && (q.match(/"/g) || []).length % 2 === 0);
+};
+
 export function MessageList() {
   const box = S.currentBox.value;
   const sel = [...S.selected.value];
-  const [q, setQ] = useState("");
+  const text = S.searchText.value;
+  const [help, setHelp] = useState(false);
   const sentinel = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  useEffect(() => setQ(S.query.value), [S.query.value, S.current.value]);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const sort = S.listSort.value;
+  const everywhere = S.searchScope.value === "all" && !!S.query.value;
+
+  const type = (value: string, now = false) => {
+    S.searchText.value = value;
+    clearTimeout(timer.current);
+    if (now) void S.search(value);
+    else if (worthSearching(value)) {
+      timer.current = setTimeout(() => {
+        // Only if the field still says so: the folder may have been opened anew meanwhile.
+        if (S.searchText.value === value) void S.search(value);
+      }, SEARCH_DELAY);
+    }
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  // A typed search that is still waiting must not fire in another folder.
+  useEffect(() => clearTimeout(timer.current), [S.current.value]);
   useEffect(() => {
     const el = sentinel.current;
     if (!el) return;
@@ -173,7 +348,33 @@ export function MessageList() {
     io.observe(el);
     return () => io.disconnect();
   }, [S.current.value, S.query.value]);
-  const allRead = sel.length > 0 && sel.every((id) => S.items.value.find((m) => m.id === id)?.seen);
+  // A new list starts at its top.
+  useEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [S.current.value, S.query.value, S.listFilter.value, S.searchScope.value, sort.by, sort.desc]);
+
+  const allRead = sel.length > 0 && sel.every((key) => S.items.value.find((m) => m.key === key)?.seen);
+  const words = S.searchWords(S.query.value);
+  const re = words.length ? new RegExp(`(${words.map(escapeRe).join("|")})`, "gi") : null;
+  const grouped = S.prefs.value.groupByDate && sort.by === "date" && !S.sortFallback.value;
+  const loadingFirst = S.listLoading.value && !S.items.value.length;
+  const rows = [];
+  let lastGroup = "";
+  let groups = 0;
+  for (const m of S.items.value) {
+    if (grouped) {
+      const g = S.dateGroup(m.date, language());
+      if (g && g !== lastGroup) {
+        lastGroup = g;
+        rows.push(
+          <li key={`group:${groups++}:${g}`} class="group" role="presentation">
+            {g}
+          </li>,
+        );
+      }
+    }
+    rows.push(<Row key={m.key} m={m} re={re} showFolder={everywhere} showSize={sort.by === "size"} />);
+  }
   return (
     <section class={`list ${sel.length ? "selecting" : ""}`} aria-label={box ? S.displayName(box) : ""}>
       <header class="list-head">
@@ -181,6 +382,7 @@ export function MessageList() {
           <div class="bulk">
             <IconButton icon="x" label={t("cancel")} onClick={() => (S.selected.value = new Set())} />
             <span class="bulk-count">{t("nSelected", sel.length)}</span>
+            {sel.length < S.items.value.length && <IconButton icon="checkAll" label={t("selectAll")} onClick={() => S.selectAll()} />}
             <span class="grow" />
             <IconButton icon={allRead ? "mail" : "mailOpen"} label={allRead ? t("markUnread") : t("markRead")} onClick={() => void S.setFlag(sel, "seen", !allRead)} />
             {S.byRole("archive") && box?.role !== "archive" && <IconButton icon="archive" label={t("archive")} onClick={() => S.archive(sel)} />}
@@ -194,14 +396,15 @@ export function MessageList() {
               <h1>{box ? S.displayName(box) : ""}</h1>
               <span class="count">{S.total.value > 0 ? S.total.value.toLocaleString() : ""}</span>
               <span class="grow" />
-              <IconButton icon="refresh" label={t("refresh")} class={S.listLoading.value ? "spin" : ""} onClick={() => void S.refresh()} />
+              <ViewMenu />
+              <RefreshButton />
             </div>
             <form
               class="searchbox"
               role="search"
               onSubmit={(e) => {
                 e.preventDefault();
-                void S.search(q);
+                type(text, true);
               }}
             >
               <Icon name="search" size={16} />
@@ -211,45 +414,92 @@ export function MessageList() {
                 type="search"
                 placeholder={t("search")}
                 aria-label={t("search")}
-                value={q}
-                onInput={(e) => setQ((e.target as HTMLInputElement).value)}
+                autocomplete="off"
+                spellcheck={false}
+                value={text}
+                onInput={(e) => type((e.target as HTMLInputElement).value)}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
-                    setQ("");
-                    if (S.query.value) void S.search("");
+                    e.stopPropagation();
+                    setHelp(false);
+                    type("", true);
                     (e.target as HTMLInputElement).blur();
                   }
                 }}
               />
-              {S.query.value && (
-                <IconButton
-                  icon="x"
-                  label={t("cancel")}
-                  onClick={() => {
-                    setQ("");
-                    void S.search("");
-                  }}
-                />
-              )}
+              {text && <IconButton icon="x" label={t("clearSearch")} onClick={() => type("", true)} />}
+              <IconButton icon="help" label={t("searchHelp")} active={help} onClick={() => setHelp(!help)} />
             </form>
+            {help && (
+              <div class="search-help">
+                <p>{t("searchHelpIntro")}</p>
+                <div class="tips">
+                  {TIPS.map((x) => (
+                    <button
+                      type="button"
+                      key={x.show}
+                      title={t(x.tip)}
+                      onClick={() => {
+                        const base = text && !text.endsWith(" ") ? `${text} ` : text;
+                        type(base + x.insert, !!x.run);
+                        if (x.run) setHelp(false);
+                        searchRef.current?.focus();
+                      }}
+                    >
+                      <code>{x.show}</code>
+                      <span>{t(x.tip)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div class="filters" role="group" aria-label={t("filterLabel")}>
+              {FILTERS.map(([f, label]) => (
+                <button type="button" key={f} class={S.listFilter.value === f ? "on" : ""} aria-pressed={S.listFilter.value === f} onClick={() => S.setFilter(f)}>
+                  {t(label)}
+                </button>
+              ))}
+            </div>
           </>
         )}
+        <div class={`list-progress ${S.listLoading.value || S.refreshing.value ? "on" : ""}`} aria-hidden="true" />
       </header>
-      <div class="list-scroll">
-        {S.query.value && <div class="list-note">{t("searching", S.query.value)}</div>}
-        <ul class="rows">
-          {S.items.value.map((m) => (
-            <Row key={m.id} m={m} />
-          ))}
-        </ul>
-        {!S.items.value.length && !S.listLoading.value && (
-          <div class="empty">
-            <Icon name={S.query.value ? "search" : "inbox"} size={34} />
-            <strong>{t("empty")}</strong>
-            <span>{S.query.value ? t("noResults") : t("emptyHint")}</span>
+      <div class="list-scroll" ref={scroller}>
+        {S.query.value && (
+          <div class="list-note">
+            <span class="note-text">{t("searching", S.query.value)}</span>
+            <span class="segmented tiny" role="radiogroup" aria-label={t("searchScope")}>
+              {(["folder", "all"] as const).map((scope) => (
+                <button type="button" key={scope} role="radio" aria-checked={S.searchScope.value === scope} class={S.searchScope.value === scope ? "on" : ""} onClick={() => S.setScope(scope)}>
+                  {scope === "folder" ? t("scopeFolder") : t("scopeAll")}
+                </button>
+              ))}
+            </span>
           </div>
         )}
-        {S.listLoading.value && (
+        <ul class={`rows ${S.listLoading.value && S.items.value.length && !loadingFirst ? "stale" : ""}`}>{rows}</ul>
+        {!S.items.value.length && !S.listLoading.value && (
+          <div class="empty">
+            <Icon name={S.query.value ? "search" : S.listFilter.value !== "all" ? "check" : "inbox"} size={34} />
+            <strong>{t("empty")}</strong>
+            <span>{S.query.value ? t("noResults") : S.listFilter.value !== "all" ? t("noFiltered") : t("emptyHint")}</span>
+          </div>
+        )}
+        {loadingFirst && (
+          <ul class="rows skeleton" aria-label={t("loading")}>
+            {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+              <li key={i} class="row">
+                <span />
+                <span class="row-main">
+                  <i class="bone w40" />
+                  <i class="bone w70" />
+                  <i class="bone w90" />
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {S.listLoading.value && S.items.value.length > 0 && S.items.value.length < S.total.value && (
           <div class="list-loading">
             <Spinner />
           </div>
@@ -475,6 +725,7 @@ function Locked({ enc }: { enc: S.EncryptionReport }) {
 
 export function Reader() {
   const id = S.openId.value;
+  const ref = S.openRef.value;
   const v = S.openView.value;
   const row = S.openSummary.value;
   const [asText, setAsText] = useState(false);
@@ -483,7 +734,7 @@ export function Reader() {
     setAsText(S.prefs.value.preferText);
     setDetails(false);
   }, [id]);
-  if (!id) {
+  if (!id || !ref) {
     return (
       <section class="reader empty-reader">
         <div class="empty">
@@ -493,8 +744,9 @@ export function Reader() {
       </section>
     );
   }
-  const box = S.currentBox.value;
-  const mailbox = S.current.value;
+  const box = S.boxById(ref.mailbox);
+  const mailbox = ref.mailbox;
+  const mid = ref.id;
   const from = v?.from[0];
   const files = v ? v.attachments.filter((a) => !a.inline) : [];
   const isDraft = box?.role === "drafts";
@@ -574,7 +826,7 @@ export function Reader() {
                   void S.viewSource(id);
                 }}
               />
-              <MenuItem icon="download" label={t("download")} href={S.messageUrl("raw", mailbox, id)} onClick={close} />
+              <MenuItem icon="download" label={t("download")} href={S.messageUrl("raw", mailbox, mid)} onClick={close} />
             </>
           )}
         </Menu>
@@ -585,7 +837,7 @@ export function Reader() {
             <Spinner />
           </div>
         ) : (
-          <article>
+          <article key={id}>
             <h1 class="subject">{v.subject || t("noSubject")}</h1>
             <div class="sender">
               <Avatar name={from?.name} email={from?.email || "?"} size={40} />
@@ -646,7 +898,7 @@ export function Reader() {
               {v.security?.encrypted && v.security.encrypted.status !== "decrypted" ? (
                 <Locked enc={v.security.encrypted} />
               ) : v.has_html && !asText ? (
-                <MailFrame key={`${id}:${S.showImages.value}`} src={S.messageUrl("html", mailbox, id, S.showImages.value ? { images: 1 } : {})} />
+                <MailFrame key={`${id}:${S.showImages.value}`} src={S.messageUrl("html", mailbox, mid, S.showImages.value ? { images: 1 } : {})} />
               ) : (
                 <PlainText text={v.text} />
               )}
@@ -662,14 +914,14 @@ export function Reader() {
                     <a
                       key={a.part}
                       class="chip"
-                      href={S.messageUrl("part", mailbox, id, { part: a.part })}
+                      href={S.messageUrl("part", mailbox, mid, { part: a.part })}
                       download={a.name}
                       title={a.name}
                       onClick={(e) => {
                         // Encrypted messages need the key, which a plain link cannot carry.
                         if (v.security?.encrypted) {
                           e.preventDefault();
-                          void S.downloadPart(mailbox, id, a);
+                          void S.downloadPart(mailbox, mid, a);
                         }
                       }}
                     >

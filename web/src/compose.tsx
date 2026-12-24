@@ -358,6 +358,34 @@ function AppearanceTab() {
     nord: () => t("paletteNord"),
     paper: () => t("palettePaper"),
   };
+  const ambientNames: Record<S.Ambient, () => string> = {
+    off: () => t("ambientOff"),
+    theme: () => t("ambientTheme"),
+    aurora: () => t("ambientAurora"),
+    sunset: () => t("ambientSunset"),
+    lagoon: () => t("ambientLagoon"),
+  };
+  const sortNames: [S.SortBy, string][] = [
+    ["date", t("sortDate")],
+    ["from", t("sortFrom")],
+    ["subject", t("sortSubject")],
+    ["size", t("sortSize")],
+  ];
+  const orderNames: [boolean, string][] =
+    p.sort.by === "date"
+      ? [
+          [true, t("newestFirst")],
+          [false, t("oldestFirst")],
+        ]
+      : p.sort.by === "size"
+        ? [
+            [true, t("largestFirst")],
+            [false, t("smallestFirst")],
+          ]
+        : [
+            [false, t("aToZ")],
+            [true, t("zToA")],
+          ];
   return (
     <>
       <div class="stack">
@@ -381,6 +409,49 @@ function AppearanceTab() {
           ))}
         </div>
       </div>
+      <div class="stack">
+        <span>{t("ambient")}</span>
+        <div class="swatches" role="radiogroup" aria-label={t("ambient")}>
+          {S.AMBIENTS.map((x) => (
+            <button type="button" role="radio" aria-checked={p.ambient === x.id} class={`swatch ${p.ambient === x.id ? "on" : ""}`} onClick={() => pick("ambient", x.id)}>
+              <span
+                class={`swatch-dot ${x.swatch.length ? "" : "none"}`}
+                style={x.swatch.length ? { background: `linear-gradient(135deg, ${x.swatch.join(", ")})` } : undefined}
+              />
+              <span>{ambientNames[x.id]()}</span>
+            </button>
+          ))}
+        </div>
+        <small>{t("ambientHint")}</small>
+      </div>
+      <Switch label={t("animations")} hint={t("animationsHint")} checked={p.animations} onChange={(on) => pick("animations", on)} />
+      <div class="stack">
+        <span>{t("defaultSort")}</span>
+        <div class="row-controls">
+          <select
+            aria-label={t("sortBy")}
+            value={p.sort.by}
+            onChange={(e) => {
+              const by = (e.target as HTMLSelectElement).value as S.SortBy;
+              S.setDefaultSort({ by, desc: by === "date" || by === "size" });
+            }}
+          >
+            {sortNames.map(([by, label]) => (
+              <option value={by}>{label}</option>
+            ))}
+          </select>
+          <div class="segmented" role="radiogroup" aria-label={t("order")}>
+            {orderNames.map(([desc, label]) => (
+              <button type="button" role="radio" aria-checked={p.sort.desc === desc} class={p.sort.desc === desc ? "on" : ""} onClick={() => S.setDefaultSort({ ...p.sort, desc })}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <small>{t("defaultSortHint")}</small>
+      </div>
+      <Switch label={t("groupByDate")} checked={p.groupByDate} onChange={(on) => pick("groupByDate", on)} />
+      <Switch label={t("showPreview")} checked={p.showPreview} onChange={(on) => pick("showPreview", on)} />
       <div class="stack">
         <span>{t("density")}</span>
         <div class="segmented" role="radiogroup" aria-label={t("density")}>
@@ -672,6 +743,7 @@ function ShortcutsTab() {
     ["e  #", t("scArchive")],
     ["s  m", t("scStar")],
     ["/", t("scSearch")],
+    ["Shift + R", t("scRefresh")],
     ["Ctrl + Enter", t("scSend")],
   ];
   return (

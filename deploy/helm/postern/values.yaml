@@ -1,7 +1,8 @@
 # ---- image -----------------------------------------------------------------
 # Build the image from this repository and push it to a registry
 # your cluster can pull from:
-#   docker build -t registry.example.com/postern:0.2.0 . && docker push registry.example.com/postern:0.2.0
+#   docker build -t registry.example.com/postern:0.3.0 . && docker push registry.example.com/postern:0.3.0
+# or use the published image: ghcr.io/sahelea1/postern-webmail
 image:
   repository: registry.example.com/postern
   tag: ""               # defaults to the chart's appVersion

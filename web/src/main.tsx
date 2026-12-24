@@ -80,7 +80,7 @@ function onKey(e: KeyboardEvent) {
     case "ArrowUp":
       return act(() => S.step(-1));
     case "Enter":
-      if (!id && S.items.value[0]) act(() => void S.openMessage(S.items.value[0].id));
+      if (!id && S.items.value[0]) act(() => void S.openMessage(S.items.value[0].key));
       return;
     case "u":
     case "Escape":
@@ -90,6 +90,8 @@ function onKey(e: KeyboardEvent) {
       return act(() => S.newMessage());
     case "/":
       return act(() => document.getElementById("search")?.focus());
+    case "R":
+      return act(() => void S.refresh());
     case "r":
       if (id) act(() => S.replyTo(false));
       return;
@@ -172,6 +174,12 @@ function App() {
   const me = S.me.value;
   return (
     <>
+      {/* The slow glow behind everything; its colours come from the settings. */}
+      <div class="ambient" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </div>
       {me === undefined ? (
         <main class="boot">
           <Spinner />

@@ -16,23 +16,53 @@ Deutsche Fassung: [README.de.md](README.de.md)
 
 ## Status
 
-Version 0.2.0. Early, and honest about it: the test suite is broad, but the project has not been run against many real mail servers and has had no independent security review. Read [What is tested and what is not](#what-is-tested-and-what-is-not) before you put it in front of users.
+Version 0.3.0. Early, and honest about it: the test suite is broad, but the project has not been run against many real mail servers and has had no independent security review. Read [What is tested and what is not](#what-is-tested-and-what-is-not) before you put it in front of users.
 
 ## Features
 
 - Sign in with email address and password; the address's domain decides which mail server is used
 - Folders with unread counts; create, rename and delete folders
-- Message list with preview, search, multi-select, star, read/unread, loading more on scroll
+- Message list with preview, multi-select, star, read/unread, loading more on scroll; grouped by day, newest first
+- **Search** as you type: several words in any order, exact phrases, `from:`, `subject:`, `is:unread`, `has:attachment`, dates and sizes, in one folder or in all of them, with the hits marked ([details](#search-and-sorting))
+- **Sorting:** by date, sender, subject or size, in either direction; one default for every folder and a different order for any folder that needs it
+- Quick filters above the list: unread, starred, with attachments
 - Reading: HTML mail in a locked-down frame, remote images only on request, attachments, message source, download as `.eml`
 - Writing: new message, reply, reply all, forward (with attachments), Cc/Bcc, attachments by click or drag and drop, drafts
 - Move, archive, spam, trash, delete for good
 - **S/MIME:** sign, encrypt, or both; verify signatures and decrypt incoming mail; import your key from a `.p12`/`.pfx` file; certificates of other people are collected from verified signatures or imported by hand ([details](#smime))
 - **Privacy:** remote images ask, always or never, with a per-sender allow list; plain text instead of HTML if you prefer
 - **Notifications:** desktop notifications and a sound for new mail, unread count in the tab title
-- Light and dark mode, eight colour themes, columns you can drag wider or narrower, compact list, English and German, keyboard shortcuts, phone layout
+- Light and dark mode, eight colour themes, an optional soft background glow that drifts very slowly (theme colour, Aurora, Sunset, Lagoon, or plain), small animations that can be switched off, columns you can drag wider or narrower, compact list, English and German, keyboard shortcuts, phone layout
 - Admin console for mail servers and allowed domains, with no password of its own (one-time link from the command line)
 
 Left out on purpose so far: HTML editor (you write plain text), conversation view, Sieve filters, address book, PGP, push (the list refreshes every 60 seconds), OAuth sign-in.
+
+## Search and sorting
+
+| Search with marked hits | Sort and view menu |
+| --- | --- |
+| ![A search for two words; both are marked in the one message that has them](docs/screenshots/search.png) | ![The menu that sets the order of a folder](docs/screenshots/sort-menu.png) |
+
+Type in the search field and the list follows. The search runs on the mail server, so it covers the whole folder, not just the part that is loaded.
+
+| You type | You get |
+| --- | --- |
+| `harbour invoice` | messages that contain both words, anywhere and in any order |
+| `"harbour invoice"` | the exact phrase |
+| `-newsletter` | messages without the word |
+| `from:anna`, `to:bob`, `cc:carol` | by sender or recipient (name or address) |
+| `subject:offer`, `body:deadline` | only in the subject, only in the text |
+| `is:unread`, `is:read`, `is:starred`, `is:answered` | by state |
+| `has:attachment` | messages with attachments |
+| `after:2026-01-31`, `before:2026-03-01`, `on:2026-02-14` | by date |
+| `newer_than:7d`, `older_than:6m` | by age (`d`, `w`, `m`, `y`) |
+| `larger:5M`, `smaller:200k` | by size |
+
+Everything can be combined: `from:anna has:attachment -draft after:2026-01-01`. The German words work too (`von:`, `an:`, `betreff:`, `ist:ungelesen`, `hat:anhang`, `vor:`, `nach:`). "All folders" next to the result count searches every folder at once and shows where each hit lives.
+
+The sort button above the list sets the order of the folder you are in: date, sender, subject or size, ascending or descending. The default for all folders (newest first) is in Settings → Appearance; "Use this order for all folders" in the same menu makes the current one the default. Each browser remembers its own choices.
+
+With IMAP, sorting is done by the server when it supports `SORT` (RFC 5256). Without it Postern sorts by itself: by arrival time or size for folders of up to 50,000 messages, by sender or subject up to 15,000; beyond that the list falls back to the newest first by arrival and says so.
 
 ## Security model
 
@@ -83,6 +113,15 @@ cp .env.example .env          # set POSTERN_HOST and your Traefik names
 docker compose up -d --build  # builds the image; the first build takes a few minutes
 ```
 
+To update later, either build what you checked out or take the published image (`ghcr.io/sahelea1/postern-webmail`, for amd64 and arm64):
+
+```sh
+git pull && docker compose up -d --build      # build from source
+docker compose pull && docker compose up -d   # or: pull the image, no build
+```
+
+`POSTERN_TAG` in `.env` pins the pulled image to one version (for example `0.3.0`); the default is `latest`.
+
 The build pulls the Node and Rust images and compiles about 290 crates, so give the Docker host a few gigabytes of free disk space. `docker builder prune` gives it back afterwards; the finished image is roughly 10 MB.
 
 Then add your mail server:
@@ -124,8 +163,9 @@ The chart is in `deploy/helm/postern`. It brings a Deployment, Service, Ingress 
 
 ```sh
 # 1. Build the image and push it to a registry your cluster can reach
-docker build -t registry.example.com/postern:0.2.0 .
-docker push registry.example.com/postern:0.2.0
+#    (or skip this and use image.repository=ghcr.io/sahelea1/postern-webmail)
+docker build -t registry.example.com/postern:0.3.0 .
+docker push registry.example.com/postern:0.3.0
 
 # 2. Set your values (host, mail servers) and install
 helm install webmail deploy/helm/postern -n mail --create-namespace \
@@ -206,6 +246,7 @@ src/
   state.rs          session, sign-in limit, short-lived message cache (2 minutes, memory only)
   api.rs            JSON API, cross-site request defence, security headers
   message.rs        parsing mail, sanitizing HTML, building messages
+  search.rs         the search language and its translation to IMAP and JMAP
   smime/            S/MIME: CMS reading and writing, chain checks, roots.pem (Mozilla)
   backend/imap.rs   IMAP + SMTP
   backend/jmap.rs   JMAP
@@ -217,7 +258,7 @@ deploy/helm/        Helm chart
 tests/              end-to-end and browser tests with their test servers
 ```
 
-About 7,500 lines of Rust (unit tests included; 1,900 of them S/MIME) and 3,600 lines of TypeScript. `unsafe` is forbidden in the project's own code. The client has two runtime dependencies (Preact, Signals); the build uses eight npm packages in total.
+About 9,000 lines of Rust (unit tests included; 1,900 of them S/MIME) and 4,300 lines of TypeScript. `unsafe` is forbidden in the project's own code. The client has two runtime dependencies (Preact, Signals); the build uses eight npm packages in total.
 
 ## Build and test
 
@@ -233,6 +274,7 @@ The end-to-end suite starts real test servers and drives the gateway over HTTP:
 pip install -r tests/requirements.txt
 tests/e2e.sh imap    # pymap (IMAP) and an SMTP server that requires sign-in
 tests/e2e.sh jmap    # tests/jmap_mock.py
+tests/e2e.sh dovecot # a throw-away Dovecot 2.3 (needs the dovecot-imapd package)
 tests/smime.sh       # S/MIME against OpenSSL, in both directions
 ```
 
@@ -244,9 +286,10 @@ Run on every push by [CI](.github/workflows/ci.yml):
 
 | Area | How | Result |
 | --- | --- | --- |
-| Rust unit tests | `cargo test`: cookie encryption, configuration, HTML sanitizing, message building, input checks, ASN.1 | 44 of 44 |
-| API over IMAP + SMTP | `tests/e2e.py` against a real IMAP server (pymap) and an SMTP server with sign-in | 107 of 107 |
-| API over JMAP | `tests/e2e.py` against `tests/jmap_mock.py` | 102 of 102 |
+| Rust unit tests | `cargo test`: cookie encryption, configuration, HTML sanitizing, message building, input checks, ASN.1, the search language, sorting | 61 of 61 |
+| API over IMAP + SMTP | `tests/e2e.py` against a real IMAP server (pymap, which cannot sort: Postern sorts) and an SMTP server with sign-in | 177 of 177 |
+| API over IMAP with Dovecot | the same suite against Dovecot 2.3, which sorts by itself (`SORT`) and takes `LITERAL+`; search operators, phrases, umlauts, every sort order, paging, all-folder search | 176 of 176 |
+| API over JMAP | `tests/e2e.py` against `tests/jmap_mock.py` | 172 of 172 |
 | S/MIME | `tests/smime.sh`: messages made by `openssl cms` (clear-signed, opaque, BER, LF and CRLF, AES, 3DES, OAEP, sign-then-encrypt, ECDSA, tampered, unknown signer, wrong sender) read by Postern; messages from Postern checked by `openssl cms -verify` and `-decrypt`; drafts, forwarding, error cases | 67 of 67 |
 | Container image | `docker build`, then start it read-only without capabilities and ask it for `/healthz` | passes |
 | Helm chart | `helm lint` and `helm template` in several configurations | passes |
@@ -256,17 +299,17 @@ Run by hand during development, not in CI:
 | Area | How | Result |
 | --- | --- | --- |
 | TLS | IMAP and SMTP over TLS and STARTTLS: certificate and host name checks, private CA | passed, 3 runs in a row (on 0.1.0) |
-| Web client | `tests/browser.py` in Chrome: sign in, read, write, send, search, move, folders, settings, phone view; any console error (CSP and Trusted Types included) fails the test | passed |
+| Web client | `tests/browser.py` in Chrome: sign in, read, write, send, search as you type with marked hits, operators, all-folder search, quick filters, sort order per folder (kept after reload, reset), the refresh button, move, folders, settings, phone view; any console error (CSP and Trusted Types included) fails the test | passed |
 | Hostile mail | `tests/browser_hostile.py`: more than 50 tracking and script tricks in one message, opened in Chrome | no script ran, no request left for a foreign host; after allowing images, only images |
 | Admin console | `tests/browser_admin.py` and API checks | passed |
-| New in 0.2 | `tests/browser_features.py`: dragging columns (mouse and keys, kept after reload), colour themes, image settings, notifications and sound with the tab in the background, importing a key and a certificate, sending signed and encrypted mail and reading it back, trusting a certificate, that lists never carry the key, sign-out in under a second with local settings kept | passed |
+| Features of 0.2 | `tests/browser_features.py`: dragging columns (mouse and keys, kept after reload), colour themes, image settings, notifications and sound with the tab in the background, importing a key and a certificate, sending signed and encrypted mail and reading it back, trusting a certificate, that lists never carry the key, sign-out in under a second with local settings kept | passed |
 
 Not tested. Please check these yourself:
 
-- **Real mail servers.** The IMAP path ran against pymap, not against Stalwart, Dovecot or Gmail. The JMAP path ran only against a test server written from RFC 8620/8621.
+- **Real mail servers.** The IMAP path ran against pymap and Dovecot 2.3, not against Stalwart, Cyrus, Exchange or Gmail. The JMAP path ran only against a test server written from RFC 8620/8621; how a real JMAP server reads the search filters and sort orders is unknown.
 - **S/MIME with real mail clients.** Interoperability is tested against OpenSSL, which Thunderbird and Outlook agree with on these formats, but not against Outlook, Apple Mail or Thunderbird themselves, and not with certificates from a public CA.
 - **A real Traefik and a real cluster.** The labels and the chart follow the documentation; the chart is linted and rendered, not installed.
-- **Load and large mailboxes.** The list loads all UIDs of a folder and shows 50 per page. Very large folders have not been measured.
+- **Load and large mailboxes.** The list asks the server for the order of a whole folder and shows 50 per page. Very large folders, and all-folder search over many folders, have not been measured.
 - **An independent security review.** There is none. The code was written with AI assistance and the tests above are the project's own.
 
 Suggested path: run it next to your current webmail on its own host name, walk through everything with a test account, then switch.
@@ -274,7 +317,9 @@ Suggested path: run it next to your current webmail on its own host name, walk t
 ## Known limits
 
 - Signing out invalidates the cookie on this server at once (a list in memory). After a restart the list is empty, so a cookie stolen earlier would work until it expires. Changing the password ends everything.
-- Without the IMAP `SORT` extension the list is ordered by arrival (UID), not by the date header.
+- "By date" means the time a message arrived at the server, not the `Date` header its sender wrote. The two differ for mail that was delayed or imported.
+- All-folder search over IMAP goes through the folders one by one: at most 80 folders, and the newest 400 hits of each. JMAP servers search all folders in one request.
+- Search finds what the mail server finds. Whether `body:` looks inside attachments, or `straße` matches `strasse`, is the server's decision.
 - Settings, your sealed S/MIME key and saved certificates are kept in the browser (`localStorage`), not on the server, so each device has its own.
 - Notifications need the tab to be open; there is no push yet. Some mobile browsers do not show notifications from a page at all.
 - Several replicas: the sign-in limit and the sign-out list are per process.

@@ -3,8 +3,13 @@
 #
 #   tests/e2e.sh imap [binary]    real IMAP server (pymap) + SMTP server with sign-in
 #   tests/e2e.sh jmap [binary]    tests/jmap_mock.py
+#   tests/e2e.sh dovecot [binary] a throw-away Dovecot + the same SMTP server
 #
-# Needs the packages in tests/requirements.txt and a built binary
+# Dovecot sorts by itself (SORT) and takes literals in one go (LITERAL+), which
+# pymap does not, so the two IMAP modes take different paths in the gateway.
+#
+# Needs the packages in tests/requirements.txt, for the dovecot mode also
+# Dovecot 2.3 (Debian/Ubuntu: dovecot-imapd), and a built binary
 # (default: target/release/postern). Uses ports 8080, 8081 and 1143/1025 or 8090.
 set -eu
 
@@ -16,6 +21,8 @@ PIDS=""
 
 cleanup() {
     for p in $PIDS; do kill "$p" 2>/dev/null || true; done
+    # Until they are gone, so that a run right after this one gets the ports.
+    for p in $PIDS; do wait "$p" 2>/dev/null || true; done
     rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM
@@ -29,9 +36,7 @@ wait_port() {
     done
 }
 
-mkdir "$WORK/data"
-case "$MODE" in
-imap)
+imap_servers_toml() {
     cat > "$WORK/data/servers.toml" <<'EOF'
 [[server]]
 id = "main"
@@ -46,6 +51,12 @@ smtp_port = 1025
 smtp_security = "none"
 username = "local"
 EOF
+}
+
+mkdir "$WORK/data"
+case "$MODE" in
+imap)
+    imap_servers_toml
     pymap --port 1143 dict --demo-data > "$WORK/imap.log" 2>&1 &
     PIDS="$PIDS $!"
     python3 "$ROOT/tests/smtp_sink.py" 1025 1143 demouser demopass "$WORK/sent.log" > "$WORK/smtp.log" 2>&1 &
@@ -54,6 +65,79 @@ EOF
     wait_port 1025
     EXTRA="--imap 127.0.0.1:1143:demouser:demopass --trash-name"
     TRASH="Deleted Items"   # pymap's demo Trash folder is read-only
+    ;;
+dovecot)
+    DOVECOT="$(command -v dovecot || echo /usr/sbin/dovecot)"
+    [ -x "$DOVECOT" ] || { echo "dovecot is not installed" >&2; exit 2; }
+    imap_servers_toml
+    # Everything lives under $WORK. As root the packaged system users are used
+    # and the mail belongs to "nobody" (Dovecot refuses to serve mail as root);
+    # otherwise every process runs as the current user.
+    ME="$(id -un)"
+    MAIL_USER="$ME"
+    USERS="default_internal_user = $ME
+default_internal_group = $(id -gn)
+default_login_user = $ME"
+    if [ "$(id -u)" = 0 ]; then
+        MAIL_USER=nobody
+        USERS=""
+    fi
+    MAIL_UID="$(id -u "$MAIL_USER")"
+    MAIL_GID="$(id -g "$MAIL_USER")"
+    mkdir "$WORK/dovecot" "$WORK/mail"
+    chmod 711 "$WORK"
+    chown "$MAIL_UID:$MAIL_GID" "$WORK/mail"
+    echo 'demouser:{PLAIN}demopass' > "$WORK/dovecot/users"
+    chmod 644 "$WORK/dovecot/users"
+    cat > "$WORK/dovecot.conf" <<EOF
+base_dir = $WORK/dovecot/run
+state_dir = $WORK/dovecot/state
+log_path = /dev/stderr
+protocols = imap
+listen = 127.0.0.1
+ssl = no
+disable_plaintext_auth = no
+$USERS
+first_valid_uid = 1
+first_valid_gid = 1
+mail_location = maildir:~/Maildir
+passdb {
+  driver = passwd-file
+  args = $WORK/dovecot/users
+}
+userdb {
+  driver = static
+  args = uid=$MAIL_UID gid=$MAIL_GID home=$WORK/mail/%n
+}
+service imap-login {
+  chroot =
+  inet_listener imap {
+    port = 1143
+  }
+  inet_listener imaps {
+    port = 0
+  }
+}
+service anvil {
+  chroot =
+}
+namespace inbox {
+  inbox = yes
+  separator = /
+$(for f in Drafts Sent Trash Junk Archive; do
+    printf '  mailbox %s {\n    special_use = \\%s\n    auto = subscribe\n  }\n' "$f" "$f"
+done)
+}
+EOF
+    "$DOVECOT" -F -c "$WORK/dovecot.conf" > "$WORK/imap.log" 2>&1 &
+    PIDS="$PIDS $!"
+    python3 "$ROOT/tests/smtp_sink.py" 1025 1143 demouser demopass "$WORK/sent.log" > "$WORK/smtp.log" 2>&1 &
+    PIDS="$PIDS $!"
+    wait_port 1143
+    wait_port 1025
+    python3 "$ROOT/tests/seed_demo.py" 127.0.0.1 1143 demouser demopass > /dev/null
+    EXTRA="--imap 127.0.0.1:1143:demouser:demopass"
+    TRASH=""
     ;;
 jmap)
     cat > "$WORK/data/servers.toml" <<'EOF'
@@ -67,11 +151,11 @@ EOF
     python3 "$ROOT/tests/jmap_mock.py" 8090 demouser@example.com demopass "$WORK/sent.log" > "$WORK/jmap.log" 2>&1 &
     PIDS="$PIDS $!"
     wait_port 8090
-    EXTRA=""
+    EXTRA="--jmap http://127.0.0.1:8090"
     TRASH=""
     ;;
 *)
-    echo "usage: $0 imap|jmap [binary]" >&2
+    echo "usage: $0 imap|jmap|dovecot [binary]" >&2
     exit 2
     ;;
 esac

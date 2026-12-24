@@ -4,6 +4,12 @@
 #   docker compose up -d --build
 #   docker compose exec postern /postern admin-link   # then add your mail server
 #
+# To update: git pull, then either build from the checkout or take the
+# published image (set POSTERN_TAG in .env to stay on one version):
+#
+#   git pull && docker compose up -d --build     # build what you checked out
+#   docker compose pull && docker compose up -d  # or: the image from the registry
+#
 # Traefik reaches the container over the shared network named in
 # TRAEFIK_NETWORK; nothing is published to the internet by this file.
 
@@ -12,7 +18,7 @@ name: postern
 services:
   postern:
     build: .
-    image: postern:0.2.0
+    image: ghcr.io/sahelea1/postern-webmail:${POSTERN_TAG:-latest}
     restart: unless-stopped
     environment:
       # Take the visitor's address from Traefik's X-Forwarded-For header.

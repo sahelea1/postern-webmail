@@ -3,6 +3,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { t } from "./i18n";
 import { resizePane, persistLayout, resetLayout, toasts } from "./state";
 
 const PATHS: Record<string, string[]> = {
@@ -53,6 +54,11 @@ const PATHS: Record<string, string[]> = {
   user: ["M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"],
   droplet: ["M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"],
   keyboard: ["M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z", "M6 9h.01", "M10 9h.01", "M14 9h.01", "M18 9h.01", "M7 15h10"],
+  sort: ["M3 6h13", "M3 12h9", "M3 18h5", "M18 8v12", "M14.5 16.5 18 20l3.5-3.5"],
+  help: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", "M12 17h.01"],
+  checkAll: ["M18 6 7 17l-5-5", "M22 10l-7.5 7.5L13 16"],
+  calendar: ["M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", "M16 2v4", "M8 2v4", "M3 10h18"],
+  sparkle: ["M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z", "M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"],
 };
 
 export function Icon({ name, size = 18, fill = false }: { name: string; size?: number; fill?: boolean }) {
@@ -107,7 +113,7 @@ export function Avatar({ name, email, size = 36 }: { name?: string | null; email
   );
 }
 
-export function Menu(p: { icon: string; label: string; children: (close: () => void) => ComponentChildren; align?: "left" | "right" }) {
+export function Menu(p: { icon: string; label: string; children: (close: () => void) => ComponentChildren; align?: "left" | "right"; wide?: boolean; marked?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -130,9 +136,9 @@ export function Menu(p: { icon: string; label: string; children: (close: () => v
   }, [open]);
   return (
     <div class="menu" ref={ref}>
-      <IconButton icon={p.icon} label={p.label} active={open} onClick={() => setOpen(!open)} />
+      <IconButton icon={p.icon} label={p.label} active={open} class={p.marked ? "marked" : ""} onClick={() => setOpen(!open)} />
       {open && (
-        <div class={`popover ${p.align === "left" ? "left" : ""}`} role="menu">
+        <div class={`popover ${p.align === "left" ? "left" : ""} ${p.wide ? "wide" : ""}`} role="menu">
           {p.children(() => setOpen(false))}
         </div>
       )}
@@ -140,11 +146,12 @@ export function Menu(p: { icon: string; label: string; children: (close: () => v
   );
 }
 
-export function MenuItem(p: { icon?: string; label: string; onClick: () => void; danger?: boolean; href?: string }) {
+export function MenuItem(p: { icon?: string; label: string; onClick: () => void; danger?: boolean; href?: string; checked?: boolean }) {
   const inner = (
     <>
       {p.icon && <Icon name={p.icon} size={16} />}
       <span>{p.label}</span>
+      {p.checked !== undefined && <span class="menu-check">{p.checked && <Icon name="check" size={15} />}</span>}
     </>
   );
   return p.href ? (
@@ -152,10 +159,24 @@ export function MenuItem(p: { icon?: string; label: string; onClick: () => void;
       {inner}
     </a>
   ) : (
-    <button type="button" class={`menuitem ${p.danger ? "danger" : ""}`} role="menuitem" onClick={p.onClick}>
+    <button
+      type="button"
+      class={`menuitem ${p.danger ? "danger" : ""}`}
+      role={p.checked === undefined ? "menuitem" : "menuitemradio"}
+      aria-checked={p.checked}
+      onClick={p.onClick}
+    >
       {inner}
     </button>
   );
+}
+
+export function MenuLabel({ children }: { children: ComponentChildren }) {
+  return <div class="menu-label">{children}</div>;
+}
+
+export function MenuDivider() {
+  return <div class="menu-divider" role="separator" />;
 }
 
 export function Dialog(p: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean }) {
@@ -181,7 +202,7 @@ export function Dialog(p: { title: string; onClose: () => void; children: Compon
       <div class={`dialog ${p.wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={p.title} tabIndex={-1} ref={ref}>
         <header>
           <h2>{p.title}</h2>
-          <IconButton icon="x" label="Close" onClick={p.onClose} />
+          <IconButton icon="x" label={t("close")} onClick={p.onClose} />
         </header>
         {p.children}
       </div>
@@ -202,7 +223,7 @@ export function Toasts() {
 }
 
 export function Spinner() {
-  return <span class="spinner" role="progressbar" aria-label="Loading" />;
+  return <span class="spinner" role="progressbar" aria-label={t("loading")} />;
 }
 
 /** A drag handle on the right edge of a column. Arrow keys work too; a double click resets. */

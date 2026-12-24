@@ -4,7 +4,10 @@
 pub mod imap;
 pub mod jmap;
 
-use crate::error::Result;
+use crate::{
+    error::Result,
+    search::{Query, Sort},
+};
 use async_trait::async_trait;
 use bytes::Bytes;
 use serde::Serialize;
@@ -47,6 +50,9 @@ pub struct Summary {
     pub preview: String,
     /// "signed" or "encrypted" for S/MIME messages.
     pub security: Option<&'static str>,
+    /// The folder the message is in. Only set when the list spans folders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mailbox: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -54,6 +60,21 @@ pub struct Page {
     pub total: usize,
     pub offset: usize,
     pub items: Vec<Summary>,
+    /// The order the items are really in. It differs from what was asked for
+    /// when the mail server cannot sort that way.
+    pub sort: &'static str,
+    pub descending: bool,
+}
+
+/// What a list request asks for.
+#[derive(Clone, Debug, Default)]
+pub struct ListOpts {
+    pub offset: usize,
+    pub limit: usize,
+    pub query: Query,
+    pub sort: Sort,
+    /// Search every folder instead of one. Only used together with a query.
+    pub everywhere: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,13 +113,9 @@ pub trait Backend: Send + Sync {
     /// Signs in and returns, used to check credentials.
     async fn verify(&self) -> Result<()>;
     async fn mailboxes(&self) -> Result<Vec<MailboxInfo>>;
-    async fn list(
-        &self,
-        mailbox: &str,
-        offset: usize,
-        limit: usize,
-        query: Option<&str>,
-    ) -> Result<Page>;
+    /// One page of a folder, or of a search across all folders when
+    /// `opts.everywhere` is set (`mailbox` is ignored then).
+    async fn list(&self, mailbox: &str, opts: &ListOpts) -> Result<Page>;
     /// The complete message as stored (RFC 5322 bytes).
     async fn raw(&self, mailbox: &str, id: &str) -> Result<Bytes>;
     async fn set_flag(&self, mailbox: &str, ids: &[String], flag: Flag, on: bool) -> Result<()>;

@@ -3,11 +3,12 @@
 //! every state-changing route passes the cross-site checks in `guard`.
 
 use crate::{
-    backend::{Flag, Outgoing},
+    backend::{Flag, ListOpts, Outgoing},
     config::{RemoteImages, normalize_email},
     error::{Error, Result},
     message::{self, Attachment, Compose},
     seal,
+    search::{Query as SearchQuery, Sort, SortBy},
     smime::{self, Cert, OwnKey, Security},
     state::{AppState, Auth, ClientIp, SESSION_CONTEXT, SessionData, session_key},
 };
@@ -250,6 +251,12 @@ struct ListQuery {
     offset: usize,
     limit: Option<usize>,
     q: Option<String>,
+    /// date (default), from, to, subject or size.
+    sort: Option<String>,
+    /// asc or desc. Newest, largest and Z come first with desc.
+    order: Option<String>,
+    /// "all" searches every folder; needs `q`.
+    scope: Option<String>,
 }
 
 async fn messages(
@@ -257,11 +264,25 @@ async fn messages(
     auth: Auth,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Value>> {
-    let limit = q.limit.unwrap_or(50).clamp(1, 100);
-    let page = auth
-        .backend(&st)
-        .list(&q.mailbox, q.offset.min(1_000_000), limit, q.q.as_deref())
-        .await?;
+    let by = match q.sort.as_deref() {
+        None | Some("") => SortBy::Date,
+        Some(s) => SortBy::parse(s).ok_or_else(|| Error::bad("unknown sort order"))?,
+    };
+    let descending = match q.order.as_deref() {
+        // Dates read best newest first; names and subjects from A.
+        None | Some("") => matches!(by, SortBy::Date | SortBy::Size),
+        Some("desc") => true,
+        Some("asc") => false,
+        Some(_) => return Err(Error::bad("unknown sort order")),
+    };
+    let opts = ListOpts {
+        offset: q.offset.min(1_000_000),
+        limit: q.limit.unwrap_or(50).clamp(1, 100),
+        query: SearchQuery::parse(q.q.as_deref().unwrap_or("")),
+        sort: Sort { by, descending },
+        everywhere: q.scope.as_deref() == Some("all"),
+    };
+    let page = auth.backend(&st).list(&q.mailbox, &opts).await?;
     Ok(Json(json!(page)))
 }
 
@@ -1057,7 +1078,7 @@ pub async fn security_headers(State(st): State<AppState>, req: Request, next: Ne
     );
     default(
         header::HeaderName::from_static("permissions-policy"),
-        "accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=(), interest-cohort=()",
+        "accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()",
     );
     if is_api {
         default(header::CACHE_CONTROL, "no-store");

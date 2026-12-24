@@ -9,6 +9,7 @@ mod config;
 mod error;
 mod message;
 mod seal;
+mod search;
 mod smime;
 mod state;
 

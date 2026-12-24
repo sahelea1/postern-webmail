@@ -12,7 +12,7 @@ Helpful in a report: the version (`postern version`), the protocol in use (IMAP 
 
 ## Supported versions
 
-The latest release only. The project is at 0.1 and has had no independent security review; see "What is tested and what is not" in the [README](README.md).
+The latest release only. The project is young and has had no independent security review; see "What is tested and what is not" in the [README](README.md).
 
 ## In scope
 

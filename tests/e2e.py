@@ -5,10 +5,11 @@ moves, flags, searches and deletes them, and checks the security behaviour
 (cross-site checks, cookie flags, sanitised HTML, response headers).
 
 usage: e2e.py --base http://127.0.0.1:8080 --email U --password P
-              [--smtp-log FILE] [--imap HOST:PORT:USER:PASS] [--evil-subject S]
+              [--smtp-log FILE] [--imap HOST:PORT:USER:PASS | --jmap URL] [--evil-subject S]
               [--admin http://127.0.0.1:8081 --binary PATH --data-dir DIR]
 """
-import argparse, imaplib, json, os, subprocess, sys, time
+import argparse, calendar, email.policy, imaplib, json, os, subprocess, sys, time
+from email.message import EmailMessage
 import requests
 
 ap = argparse.ArgumentParser()
@@ -17,6 +18,7 @@ ap.add_argument("--email", required=True)
 ap.add_argument("--password", required=True)
 ap.add_argument("--smtp-log")
 ap.add_argument("--imap")
+ap.add_argument("--jmap", help="base URL of tests/jmap_mock.py, to store messages with a chosen date")
 ap.add_argument("--evil-subject", default="Newsletter")
 ap.add_argument("--admin")
 ap.add_argument("--binary")
@@ -115,8 +117,8 @@ def by_name(n):
     return next((m for m in boxes() if m["name"] == n), None)
 
 
-def listing(mailbox, q=None):
-    params = {"mailbox": mailbox}
+def listing(mailbox, q=None, **extra):
+    params = {"mailbox": mailbox, **extra}
     if q:
         params["q"] = q
     r = s.get(f"{B}/api/messages", params=params)
@@ -277,6 +279,219 @@ res = listing(IN, q=token)
 ok("search finds by body or subject", res["total"] >= 1 and any(m["id"] == got["id"] for m in res["items"]), str(res["total"]))
 ok("search with no match", listing(IN, q="zzz-no-such-text-zzz")["total"] == 0)
 ok("search survives quotes and umlauts", s.get(f"{B}/api/messages", params={"mailbox": IN, "q": 'a"b\\c ü'}).status_code == 200)
+
+# ---- search operators, sorting, paging, all folders -------------------------
+def store(box, raw, received, flags=()):
+    """Puts a message into a folder behind the gateway's back, with a received date of our choosing."""
+    if A.imap:
+        host, port, user, pw = A.imap.split(":")
+        im = imaplib.IMAP4(host, int(port))
+        im.login(user, pw)
+        typ, data = im.append('"%s"' % box["id"], " ".join("\\" + f for f in flags),
+                              imaplib.Time2Internaldate(received), raw)
+        im.logout()
+        assert typ == "OK", data
+        return
+    auth = (A.email, A.password)
+    up = requests.post(f"{A.jmap}/jmap/upload/acc1/", data=raw, auth=auth).json()
+    item = {"blobId": up["blobId"], "mailboxIds": {box["id"]: True},
+            "keywords": {"$" + f.lower(): True for f in flags},
+            "receivedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(received))}
+    r = requests.post(f"{A.jmap}/jmap/api/", auth=auth, json={
+        "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+        "methodCalls": [["Email/import", {"accountId": "acc1", "emails": {"m": item}}, "0"]]}).json()
+    assert "m" in r["methodResponses"][0][1].get("created", {}), r
+
+
+def make(frm, to, subj, text, attach=None):
+    m = EmailMessage(policy=email.policy.SMTP)
+    m["From"], m["To"], m["Subject"] = frm, to, subj
+    m["Date"] = "Wed, 01 Jan 2020 12:00:00 +0000"  # the same for all: lists go by the received date
+    m.set_content(text)
+    if attach:
+        m.add_attachment(attach, maintype="application", subtype="octet-stream", filename="a.bin")
+    return m.as_bytes()
+
+
+if not (A.imap or A.jmap):
+    print("note  search and sorting details not checked: they need --imap or --jmap")
+else:
+    st = f"srt{int(time.time() * 1000)}"
+    SFOLDER = f"Sorted {st}"
+    r = s.post(f"{B}/api/mailboxes/create", json={"name": SFOLDER}, headers=H)
+    ok("create folder for sorting", r.status_code == 200, r.text)
+    sbox = by_name(SFOLDER)
+    SID = sbox["id"]
+    inbox_before = listing(IN)["total"]
+
+    def noon(y, m, d):
+        return calendar.timegm((y, m, d, 12, 0, 0))
+
+    # Stored in this order. Received dates, subjects, senders, recipients and
+    # sizes each give a different order, and the oldest message comes last.
+    # The senders' addresses run against their names on purpose.
+    A_ME, PAD = "demo@example.com", "padding line of the message\r\n"
+    STORED = [
+        ("cherry", make("Jörg Jansen <a1@example.net>", f"Uwe <{A_ME}>", f"Cherry {st}",
+                        f"{st}\r\nquartz sits here, and far from it: marble.\r\n" + PAD * 20),
+         noon(2023, 5, 10), ("Seen",)),
+        ("gruesse", make("Anna Adler <z9@example.net>", f"Willi <{A_ME}>", f"Grüße aus München {st}",
+                         f"{st}\r\nSchöne Fußgängerzone, quartz only.\r\n" + PAD * 40),
+         noon(2025, 2, 20), ("Seen", "Flagged")),
+        ("banana", make("dora@example.net", f"Tina <{A_ME}>", f"Re: Banana {st}",
+                        f"{st}\r\nquartz marble side by side, ref:12345\r\n" + PAD * 1500),
+         noon(2024, 8, 15), ()),
+        ("elder", make("Zoe Zander <b2@example.net>", f"Xaver <{A_ME}>", f"Elderberry {st}",
+                       f"{st}\r\nneither stone\r\n", attach=bytes(range(256)) * 20),
+         noon(2022, 11, 5), ()),
+        ("apple", make("Anna Adler <z9@example.net>", f"Vera <{A_ME}>", f"apple {st}",
+                       f"{st}\r\nmarble only\r\n"),
+         noon(2019, 3, 1), ("Flagged",)),
+    ]
+    for _, raw_msg, when, flags in STORED:
+        store(inbox, raw_msg, when, flags)
+    KEYS = {"Cherry": "cherry", "Grüße": "gruesse", "Re: Banana": "banana", "Elderberry": "elder", "apple": "apple",
+            "Filed": "filed", "Older": "older"}
+
+    def keys(page):
+        return [next(k for p, k in KEYS.items() if m["subject"].startswith(p)) for m in page["items"]]
+
+    def hits(q, **extra):
+        page = listing(IN, q=f"{st} {q}".strip(), **extra)
+        assert page["total"] == len(page["items"]), str(page)
+        return keys(page)
+
+    def expect(name, q, *want):
+        got_keys = hits(q)
+        ok(name, sorted(got_keys) == sorted(want), f"{q!r}: {got_keys}")
+
+    NEWEST = ["gruesse", "banana", "cherry", "elder", "apple"]
+
+    # words, phrases, exclusion
+    expect("search: every word must match, adjacent or not", "marble quartz", "cherry", "banana")
+    expect("search: quoted phrase", '"quartz marble"', "banana")
+    expect("search: phrase in a field", 'subject:"aus München"', "gruesse")
+    expect("search: phrase keeps its word order", '"marble quartz"')
+    expect("search: excluded word", "-quartz", "elder", "apple")
+    expect("search: excluded operator", "-from:anna quartz", "cherry", "banana")
+    # fields
+    expect("search: from: by name", "from:anna", "gruesse", "apple")
+    expect("search: from: by address", "from:dora@example.net", "banana")
+    expect("search: to:", "to:xaver", "elder")
+    expect("search: subject:", "subject:cherry", "cherry")
+    expect("search: subject: does not look in the text", "subject:quartz")
+    expect("search: body:", "body:neither", "elder")
+    # That body: leaves the subject out is not checked: pymap's BODY key looks in the headers too.
+    # marks
+    expect("search: is:unread", "is:unread", "banana", "elder", "apple")
+    expect("search: is:read", "is:read", "cherry", "gruesse")
+    expect("search: is:starred", "is:starred", "gruesse", "apple")
+    expect("search: is:unstarred", "is:unstarred", "cherry", "banana", "elder")
+    expect("search: operators combine", "is:starred is:unread", "apple")
+    cid = next(m["id"] for m in listing(IN, q=st)["items"] if m["subject"].startswith("Cherry"))
+    s.post(f"{B}/api/flags", json={"mailbox": IN, "ids": [cid], "flag": "flagged", "on": True}, headers=H)
+    expect("search: is:starred follows a new star at once", "is:starred", "gruesse", "apple", "cherry")
+    # attachment, dates, sizes
+    expect("search: has:attachment", "has:attachment", "elder")
+    expect("search: -has:attachment", "-has:attachment", "cherry", "gruesse", "banana", "apple")
+    expect("search: before:", "before:2023-01-01", "elder", "apple")
+    expect("search: before: leaves the day itself out", "before:2022-11-05", "apple")
+    expect("search: after: includes the day itself", "after:2024-08-15", "gruesse", "banana")
+    expect("search: date range", "after:2022-01-01 before:2024-01-01", "cherry", "elder")
+    expect("search: on:", "on:2023-05-10", "cherry")
+    expect("search: -on: leaves only that day out", "-on:2023-05-10", "gruesse", "banana", "elder", "apple")
+    expect("search: an age beyond the calendar is still a valid search", "older_than:3000y")
+    expect("search: a size beyond 32 bits is still a valid search", "larger:900g")
+    expect("search: older_than:", "older_than:1d", *NEWEST)
+    expect("search: newer_than:", "newer_than:1d")
+    expect("search: larger:", "larger:20k", "banana")
+    expect("search: smaller:", "smaller:20k", "cherry", "gruesse", "elder", "apple")
+    # non-ASCII text, and text that only looks like an operator
+    expect("search: umlauts in the subject", "Grüße", "gruesse")
+    expect("search: umlauts with subject:", "subject:München", "gruesse")
+    expect("search: two non-ASCII words", "Grüße München", "gruesse")
+    expect("search: umlauts in the text", "Fußgängerzone", "gruesse")
+    expect("search: umlauts in the sender's name", "from:Jörg", "cherry")
+    expect("search: excluded non-ASCII word", "-München is:starred", "apple", "cherry")
+    expect("search: unknown operator is plain text", "ref:12345", "banana")
+
+    # sorting
+    p0 = listing(IN, q=st)
+    ok("sort: newest received first, whatever was stored last", keys(p0) == NEWEST, str(keys(p0)))
+    ok("sort: the default order is reported", p0["sort"] == "date" and p0["descending"] is True, str(p0)[:200])
+
+    def order_is(name, want, reported, **params):
+        page = listing(IN, q=st, **params)
+        ok(name, keys(page) == want and (page["sort"], page["descending"]) == reported,
+           f"{keys(page)} {page['sort']} {page['descending']}")
+
+    order_is("sort: oldest first", NEWEST[::-1], ("date", False), order="asc")
+    order_is("sort: date descending when asked", NEWEST, ("date", True), sort="date", order="desc")
+    order_is("sort: subject, ignoring case and Re:", ["apple", "banana", "cherry", "elder", "gruesse"],
+             ("subject", False), sort="subject")
+    order_is("sort: subject from Z", ["gruesse", "elder", "cherry", "banana", "apple"],
+             ("subject", True), sort="subject", order="desc")
+    # Anna wrote two of them: the newer one comes first in either direction.
+    order_is("sort: sender by name, equal ones newest first", ["gruesse", "apple", "banana", "cherry", "elder"],
+             ("from", False), sort="from")
+    order_is("sort: sender from Z, equal ones newest first", ["elder", "cherry", "banana", "gruesse", "apple"],
+             ("from", True), sort="from", order="desc")
+    order_is("sort: recipient", ["banana", "cherry", "apple", "gruesse", "elder"], ("to", False), sort="to")
+    order_is("sort: largest first", ["banana", "elder", "gruesse", "cherry", "apple"], ("size", True), sort="size")
+    order_is("sort: smallest first", ["apple", "cherry", "gruesse", "elder", "banana"],
+             ("size", False), sort="size", order="asc")
+    for bad in ({"sort": "bogus"}, {"order": "bogus"}):
+        ok(f"unknown {next(iter(bad))} refused",
+           s.get(f"{B}/api/messages", params={"mailbox": IN, **bad}).status_code == 400)
+
+    # paging
+    def pages_agree(name, count, **params):
+        full = [(m.get("mailbox"), m["id"]) for m in listing(IN, q=st, **params)["items"]]
+        parts = [listing(IN, q=st, limit=2, offset=o, **params) for o in range(0, count, 2)]
+        joined = [(m.get("mailbox"), m["id"]) for p in parts for m in p["items"]]
+        ok(name, len(full) == count and joined == full and len(set(joined)) == count
+           and all(p["total"] == count and p["offset"] == i * 2 for i, p in enumerate(parts)), f"{full} {joined}")
+
+    pages_agree("paging: pages join up", 5)
+    pages_agree("paging: pages join up when sorted by sender", 5, sort="from")
+    past = listing(IN, q=st, limit=2, offset=10)
+    ok("paging: past the end is empty", past["items"] == [] and past["total"] == 5, str(past))
+
+    # a folder of its own, listed without a search
+    store(sbox, make("Filed <f@example.net>", A_ME, f"Filed {st}", f"{st}\r\nfiledword\r\n"), noon(2024, 1, 2))
+    store(sbox, make("Older <o@example.net>", A_ME, f"Older {st}", f"{st}\r\n"), noon(2018, 1, 2))
+    ok("sort: folder without a search is newest first", keys(listing(SID)) == ["filed", "older"], str(listing(SID)))
+    ok("sort: folder without a search, oldest first", keys(listing(SID, order="asc")) == ["older", "filed"])
+    store(sbox, make("Banana <b@example.net>", A_ME, f"apple {st}", f"{st}\r\n"), noon(2021, 1, 2))
+    ok("sort: a new arrival shows up in its place", keys(listing(SID)) == ["filed", "apple", "older"],
+       str(keys(listing(SID))))
+
+    # every folder at once
+    ok("one folder: mail elsewhere is not found", listing(IN, q="filedword")["total"] == 0)
+    everywhere = listing(IN, q=f"{st} filedword", scope="all")
+    ok("all folders: mail elsewhere is found", keys(everywhere) == ["filed"] and everywhere["total"] == 1, str(everywhere))
+    hit = everywhere["items"][0]
+    ok("all folders: the hit names its folder", hit["mailbox"] == SID, str(hit))
+    r = s.get(f"{B}/api/message", params={"mailbox": hit["mailbox"], "id": hit["id"]})
+    ok("all folders: the hit can be opened", r.status_code == 200 and "filedword" in r.json()["text"], r.text[:200])
+    p1 = listing(IN, q=st, scope="all")
+    ok("all folders: one order across folders",
+       keys(p1) == ["gruesse", "banana", "filed", "cherry", "elder", "apple", "apple", "older"], str(keys(p1)))
+    ok("all folders: each item names the right folder",
+       [m["mailbox"] == SID for m in p1["items"]] == [False, False, True, False, False, True, False, True]
+       and all(m["mailbox"] in (IN, SID) for m in p1["items"]), str([m["mailbox"] for m in p1["items"]]))
+    ok("all folders: umlauts", keys(listing(IN, q=f"{st} München", scope="all")) == ["gruesse"])
+    pages_agree("all folders: pages join up", 8, scope="all")
+    ok("one folder: items carry no folder", all("mailbox" not in m for m in p0["items"]))
+    plain = listing(SID, scope="all")
+    ok("all folders without a search is just the folder",
+       plain["total"] == 3 and all("mailbox" not in m for m in plain["items"]), str(plain))
+
+    # Leave everything as it was: later checks count messages.
+    s.post(f"{B}/api/delete", json={"mailbox": IN, "ids": [m["id"] for m in listing(IN, q=st)["items"]]}, headers=H)
+    r = s.post(f"{B}/api/mailboxes/delete", json={"id": SID}, headers=H)
+    ok("sorting: cleaned up", r.status_code == 200 and by_name(SFOLDER) is None
+       and listing(IN)["total"] == inbox_before and listing(IN, q=st, scope="all")["total"] == 0, r.text)
 
 # ---- hostile HTML -----------------------------------------------------------
 if A.imap:

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- Search that works. Type and the list follows. Several words must all appear, in any order; `"quotes"` keep a phrase together; `-word` excludes. Operators narrow it down: `from:`, `to:`, `cc:`, `subject:`, `body:`, `is:unread`, `is:starred`, `has:attachment`, `before:`, `after:`, `on:`, `older_than:`, `newer_than:`, `larger:`, `smaller:` (German words work too). The hits are marked in the list, a help panel under the search field lists the operators, and "All folders" searches every folder at once.
+- Fixed: a search the mail server refused looked like "no results". Text with umlauts or quotes was sent in a form many IMAP servers reject; it now goes as a literal with `CHARSET UTF-8`. A refusal is reported as an error.
+- Fixed: two or more words were searched as one exact phrase, so `invoice march` found nothing unless the words stood next to each other.
+- Sorting. Lists are newest first by the time of arrival; before, they followed the storage order of the folder, which in imported or moved folders (Spam, Archive) could put the oldest mail on top. The sort button above the list orders a folder by date, sender, subject or size, in either direction. The default for all folders is a setting, and any folder can have its own order. Servers with `SORT` sort themselves; for the others Postern does it.
+- Quick filters above the list: unread, starred, with attachments.
+- The list is grouped by day (Today, Yesterday, Earlier this week, ...), which can be switched off, as can the preview line.
+- Look and feel: the refresh button turns while it works; rows, the reading pane, dialogs and menus come in with small, quick movements; loading shows placeholder rows instead of a spinner. An optional background glow drifts and changes colour very slowly behind the folder list: in the theme colour, as Aurora, Sunset or Lagoon, or off. Animations can be switched off, and the system setting for reduced motion is respected.
+- Keyboard: `Shift+R` refreshes. "Select all" in the selection bar.
+- A connection the mail server closed in the meantime no longer fails the next request with an error: reading is tried once more on a new connection.
+- A published container image: `ghcr.io/sahelea1/postern-webmail` for amd64 and arm64, so `docker compose pull` is enough to update. Building from source works as before.
+- Tests: the end-to-end suite grew from 107 to 177 checks and also runs against Dovecot 2.3 in CI.
+
 ## 0.2.0
 
 - S/MIME: sign, encrypt, or both; verify and decrypt incoming mail. Your key is imported from a .p12/.pfx file and kept sealed in the browser; certificates of other people are collected from verified signatures or imported by hand. Signatures are checked against Mozilla's roots for e-mail. Tested against OpenSSL in both directions.
