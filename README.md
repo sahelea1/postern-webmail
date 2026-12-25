@@ -5,6 +5,7 @@ A small, stateless webmail for any mail server that speaks **IMAP + SMTP** or **
 One static Rust binary serves the web client and talks to your mail server. No database, no PHP, no plugins. It stores no mail and no passwords: the only things on disk are the server list and one key.
 
 [![CI](https://github.com/sahelea1/postern-webmail/actions/workflows/ci.yml/badge.svg)](https://github.com/sahelea1/postern-webmail/actions/workflows/ci.yml)
+[![Release](https://github.com/sahelea1/postern-webmail/actions/workflows/release.yml/badge.svg)](https://github.com/sahelea1/postern-webmail/releases/latest)
 
 Deutsche Fassung: [README.de.md](README.de.md)
 
@@ -12,11 +13,11 @@ Deutsche Fassung: [README.de.md](README.de.md)
 
 | Dark theme | Phone |
 | --- | --- |
-| ![The same inbox in the dark theme](docs/screenshots/inbox-dark.png) | <img src="docs/screenshots/mobile.png" alt="A message with two attachments on a phone" width="300"> |
+| ![The same inbox in the dark theme, with a message that has two attachments open](docs/screenshots/inbox-dark.png) | <img src="docs/screenshots/mobile.png" alt="The inbox and an open message with an attachment, as they look on a phone" width="380"> |
 
 ## Status
 
-Version 0.3.0. Early, and honest about it: the test suite is broad, but the project has not been run against many real mail servers and has had no independent security review. Read [What is tested and what is not](#what-is-tested-and-what-is-not) before you put it in front of users.
+Version 0.3.0. Each [release](https://github.com/sahelea1/postern-webmail/releases) comes with a container image (`ghcr.io/sahelea1/postern-webmail`) and Linux binaries for amd64 and arm64. Early, and honest about it: the test suite is broad, but the project has not been run against many real mail servers and has had no independent security review. Read [What is tested and what is not](#what-is-tested-and-what-is-not) before you put it in front of users.
 
 ## Features
 
@@ -39,9 +40,9 @@ Left out on purpose so far: HTML editor (you write plain text), conversation vie
 
 ## Search and sorting
 
-| Search with marked hits | Sort and view menu |
+| Search in all folders, hits marked | Sort and view menu |
 | --- | --- |
-| ![A search for two words; both are marked in the one message that has them](docs/screenshots/search.png) | ![The menu that sets the order of a folder](docs/screenshots/sort-menu.png) |
+| ![A search for "harbour" in all folders: five messages from three folders, each with the name of its folder and the word marked](docs/screenshots/search.png) | ![The menu that sets the order of a folder: sort by date, sender, subject or size, newest or oldest first, and what a row shows](docs/screenshots/sort-menu.png) |
 
 Type in the search field and the list follows. The search runs on the mail server, so it covers the whole folder, not just the part that is loaded.
 
@@ -63,6 +64,12 @@ Everything can be combined: `from:anna has:attachment -draft after:2026-01-01`. 
 The sort button above the list sets the order of the folder you are in: date, sender, subject or size, ascending or descending. The default for all folders (newest first) is in Settings → Appearance; "Use this order for all folders" in the same menu makes the current one the default. Each browser remembers its own choices.
 
 With IMAP, sorting is done by the server when it supports `SORT` (RFC 5256). Without it Postern sorts by itself: by arrival time or size for folders of up to 50,000 messages, by sender or subject up to 15,000; beyond that the list falls back to the newest first by arrival and says so.
+
+## Themes and background
+
+<img src="docs/screenshots/appearance.png" alt="Settings, Appearance: light or dark, eight colour themes, five backgrounds, animations, order of messages" width="620">
+
+Settings → Appearance has light and dark (or whatever the system uses), eight colour themes and the background: plain, a glow in the theme colour, or one of three fixed palettes (Aurora, Sunset, Lagoon). The glow sits behind the folder list and drifts so slowly that you only notice it when you look away and back. Animations have their own switch, and both stay still when the system asks for reduced motion.
 
 ## Security model
 

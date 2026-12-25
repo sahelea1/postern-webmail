@@ -7,7 +7,11 @@ English version: [README.md](README.md)
 
 ![Posteingang mit geöffnetem Newsletter; externe Bilder sind gesperrt, bis man sie anfordert](docs/screenshots/inbox-light.png)
 
-Version 0.3.0. Bitte den Abschnitt [Was getestet ist und was nicht](#was-getestet-ist-und-was-nicht) lesen, bevor du es produktiv einsetzt.
+| Dunkles Thema | Handy |
+| --- | --- |
+| ![Derselbe Posteingang im dunklen Thema, geöffnet ist eine Nachricht mit zwei Anhängen](docs/screenshots/inbox-dark.png) | <img src="docs/screenshots/mobile.png" alt="Der Posteingang und eine geöffnete Nachricht mit Anhang auf dem Handy" width="380"> |
+
+Version 0.3.0. Zu jedem [Release](https://github.com/sahelea1/postern-webmail/releases) gibt es ein Container-Image (`ghcr.io/sahelea1/postern-webmail`) und Linux-Binaries für amd64 und arm64. Bitte den Abschnitt [Was getestet ist und was nicht](#was-getestet-ist-und-was-nicht) lesen, bevor du es produktiv einsetzt.
 
 ## Was es kann
 
@@ -30,9 +34,9 @@ Bewusst noch nicht enthalten: HTML-Editor (es wird Klartext geschrieben), Konver
 
 ## Suchen und Sortieren
 
-| Suche mit markierten Treffern | Menü für Sortierung und Ansicht |
+| Suche in allen Ordnern, Treffer markiert | Menü für Sortierung und Ansicht |
 | --- | --- |
-| ![Suche nach zwei Wörtern; beide sind in der einen Nachricht markiert, die sie enthält](docs/screenshots/search.png) | ![Das Menü, das die Reihenfolge eines Ordners festlegt](docs/screenshots/sort-menu.png) |
+| ![Suche nach „harbour“ in allen Ordnern: fünf Nachrichten aus drei Ordnern, jede mit dem Namen ihres Ordners und dem markierten Wort](docs/screenshots/search.png) | ![Das Menü, das die Reihenfolge eines Ordners festlegt: nach Datum, Absender, Betreff oder Größe, Neueste oder Älteste zuerst, und was eine Zeile zeigt](docs/screenshots/sort-menu.png) |
 
 Im Suchfeld tippen, die Liste folgt. Gesucht wird auf dem Mailserver, also im ganzen Ordner und nicht nur im geladenen Teil.
 
@@ -54,6 +58,12 @@ Alles lässt sich verbinden: `von:anna hat:anhang -entwurf nach:2026-01-01`. Die
 Der Sortierknopf über der Liste legt die Reihenfolge des aktuellen Ordners fest: Datum, Absender, Betreff oder Größe, auf- oder absteigend. Die Vorgabe für alle Ordner (Neueste zuerst) steht unter Einstellungen → Darstellung; „Diese Reihenfolge für alle Ordner“ im selben Menü macht die aktuelle zur Vorgabe. Jeder Browser merkt sich seine eigene Wahl.
 
 Bei IMAP sortiert der Server, wenn er `SORT` (RFC 5256) beherrscht. Sonst sortiert Postern selbst: nach Eingang oder Größe bis 50.000 Nachrichten pro Ordner, nach Absender oder Betreff bis 15.000; darüber wird die Liste nach Eingang mit den Neuesten zuerst gezeigt, mit einem Hinweis.
+
+## Farbthemen und Hintergrund
+
+<img src="docs/screenshots/appearance.png" alt="Einstellungen, Darstellung: hell oder dunkel, acht Farbthemen, fünf Hintergründe, Animationen, Reihenfolge der Nachrichten" width="620">
+
+Unter Einstellungen → Darstellung stehen Hell und Dunkel (oder was das System vorgibt), acht Farbthemen und der Hintergrund: schlicht, ein Schimmer in der Themenfarbe oder eine von drei festen Paletten (Polarlicht, Abendrot, Lagune). Der Schimmer liegt hinter der Ordnerliste und wandert so langsam, dass man ihn erst bemerkt, wenn man weg- und wieder hinsieht. Animationen haben einen eigenen Schalter, und beides steht still, wenn das System reduzierte Bewegung verlangt.
 
 ## Sicherheitsmodell in Kürze
 
